@@ -1,0 +1,6 @@
+{
+  "name": "Inventory & Sales",
+  "description": "A modern Material 3 retail sales manager and inventory tracker with local persistence and real-time AI Insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
