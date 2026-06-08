@@ -29,6 +29,8 @@ import java.util.Locale
 
 object PdfReportGenerator {
 
+    var activeCurrencyCode: String = "INR"
+
     // A4 dimensions in points (1/72 inch)
     private const val A4_WIDTH = 595
     private const val A4_HEIGHT = 842
@@ -50,13 +52,8 @@ object PdfReportGenerator {
     
     // Simple Currency Formatter Helper
     private fun formatReportCurrency(amount: Double, isUsd: Boolean): String {
-        return if (isUsd) {
-            val formatter = NumberFormat.getCurrencyInstance(Locale.US)
-            formatter.format(amount / 100.0)
-        } else {
-            val formatter = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
-            formatter.format(amount).replace("INR", "₹").replace("Rs.", "₹")
-        }
+        val raw = com.example.data.CurrencyHelper.format(amount, activeCurrencyCode)
+        return com.example.util.StringEncodingHelper.sanitizeForPdf(raw)
     }
 
     /**
@@ -1857,6 +1854,75 @@ object PdfReportGenerator {
         } catch (e: Throwable) {
             e.printStackTrace()
             return null
+        }
+    }
+
+    /**
+     * CODEBOOK 2: SECURE DIRECT WHATSAPP & SHARING INTENT FOR INVOICE PDFS
+     */
+    fun shareInvoicePdfViaWhatsApp(
+        context: Context,
+        file: File,
+        phone: String?,
+        invoiceNo: String,
+        totalAmount: Double,
+        currencySymbol: String = "₹"
+    ) {
+        val authority = "${context.packageName}.fileprovider"
+        try {
+            // 1. FILE PROVIDER SETUP: Safely configure FileProvider URI for external application sharing
+            val fileUri = FileProvider.getUriForFile(context, authority, file)
+            
+            // 3. MESSAGE & PHONE PARSING: Dynamically clean phone number (remove spaces, symbols)
+            val cleanedPhone = (phone ?: "").replace(Regex("[^0-9]"), "")
+            
+            // 4. TEXT COMPOSITION: Compose professional message
+            val message = "Dear Customer,\n\nThank you for choosing us! Please find attached the PDF invoice *#$invoiceNo* totaling *$currencySymbol$totalAmount*.\n\nWe appreciate your business!\nBest Regards."
+
+            // 2. DIRECT WHATSAPP TARGETING: Construct intent with target package "com.whatsapp"
+            val whatsappIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                setPackage("com.whatsapp")
+                putExtra(Intent.EXTRA_STREAM, fileUri)
+                putExtra(Intent.EXTRA_TEXT, message)
+                if (cleanedPhone.isNotEmpty()) {
+                    // Correct WhatsApp deep link / message routing schema via JID
+                    putExtra("jid", "$cleanedPhone@s.whatsapp.net")
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(whatsappIntent)
+            Toast.makeText(context, "Opening WhatsApp...", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            e.printStackTrace()
+            
+            // 5. ROBUST SYSTEM FALLBACK: Gracefully fall back to standard Share Chooser Intent
+            try {
+                val fileUri = FileProvider.getUriForFile(context, authority, file)
+                val message = "Dear Customer,\n\nThank you for choosing us! Please find attached the PDF invoice *#$invoiceNo* totaling *$currencySymbol$totalAmount*.\n\nWe appreciate your business!\nBest Regards."
+                
+                val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, fileUri)
+                    putExtra(Intent.EXTRA_TEXT, message)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                val chooser = Intent.createChooser(fallbackIntent, "Send Invoice via...")
+                if (context !is android.app.Activity) {
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+                Toast.makeText(context, "WhatsApp not available. Opened system share sheet.", Toast.LENGTH_SHORT).show()
+            } catch (ex: Exception) {
+                ex.printStackTrace()
+                Toast.makeText(context, "Failed to share: ${ex.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 }

@@ -506,9 +506,7 @@ object ExcelDatabaseHelper {
      */
     fun writeExcelToCache(context: Context, content: String): File {
         val file = File(context.cacheDir, "retail_ledger_database.xls")
-        FileWriter(file).use { writer ->
-            writer.write(content)
-        }
+        StringEncodingHelper.writeTextUtf8(file, content, includeBom = true)
         return file
     }
 }

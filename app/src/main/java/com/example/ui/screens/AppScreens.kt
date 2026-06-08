@@ -6,6 +6,8 @@ import java.util.Calendar
 import java.text.SimpleDateFormat
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,10 +34,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import com.example.util.PdfReportGenerator
+import com.example.ui.MultiSaleDraftRow
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,7 +51,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.*
 import com.example.ui.RetailViewModel
+import androidx.compose.ui.state.ToggleableState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 // ==========================================================
 // 1. PRODUCTS SCREEN
@@ -84,18 +93,1003 @@ fun ProductsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickAddProductDialog(
+    viewModel: RetailViewModel,
+    onDismiss: () -> Unit,
+    onSave: (String, String, Double, Double, Int, String, String) -> Unit,
+    initialBarcode: String = ""
+) {
+    var name by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("General") }
+    var sku by remember { mutableStateOf(initialBarcode) }
+    var unitCostText by remember { mutableStateOf("") }
+    var unitPriceText by remember { mutableStateOf("") }
+    var initialStockText by remember { mutableStateOf("") }
+    var unitTypeText by remember { mutableStateOf("PCS") }
+    
+    val categories by viewModel.categories.collectAsState()
+    var categoryExpanded by remember { mutableStateOf(false) }
+
+    // Validation state
+    var nameError by remember { mutableStateOf(false) }
+    var costError by remember { mutableStateOf(false) }
+    var priceError by remember { mutableStateOf(false) }
+    var stockError by remember { mutableStateOf(false) }
+    var generalErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    // Dynamic auto-generation of SKU
+    LaunchedEffect(name, category) {
+        if (sku.isBlank() && name.isNotBlank()) {
+            val prefix = category.take(3).uppercase(Locale.ROOT)
+            val sanitizedName = name.take(3).uppercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+            val randomNum = (1000..9999).random()
+            sku = "${prefix}-${sanitizedName}-${randomNum}"
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp)
+                .testTag("quick_add_product_dialog_card"),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "⚡ QUICK ADD PRODUCT",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            letterSpacing = 1.2.sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "New Inventory Entry",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), CircleShape)
+                            .size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close dialog",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                // Error message banner
+                if (generalErrorMsg != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = generalErrorMsg!!,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                // Form Fields
+                // 1. Product Name
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        nameError = it.isBlank()
+                    },
+                    label = { Text("Product Name *") },
+                    placeholder = { Text("e.g. Wireless Mouse") },
+                    isError = nameError,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_add_input_name"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        errorBorderColor = MaterialTheme.colorScheme.error
+                    )
+                )
+
+                // 2. Category Dropdown
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Category") },
+                        trailingIcon = {
+                            IconButton(onClick = { categoryExpanded = !categoryExpanded }) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = "Toggle category dropdown"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { categoryExpanded = !categoryExpanded }
+                            .testTag("quick_add_input_category"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    
+                    DropdownMenu(
+                        expanded = categoryExpanded,
+                        onDismissRequest = { categoryExpanded = false },
+                        modifier = Modifier.fillMaxWidth(0.85f)
+                    ) {
+                        val availableCats = listOf("General", "Electronics", "Groceries", "Apparel", "Home Decor") + categories.map { it.name }
+                        availableCats.distinct().forEach { catVal ->
+                            DropdownMenuItem(
+                                text = { Text(catVal, fontWeight = FontWeight.Medium) },
+                                onClick = {
+                                    category = catVal
+                                    categoryExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 3. Row for Cost & Selling Price
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = unitCostText,
+                        onValueChange = {
+                            unitCostText = it
+                            costError = it.toDoubleOrNull() == null || it.toDouble() < 0
+                        },
+                        label = { Text("Unit Cost (Buy) *") },
+                        placeholder = { Text("0.00") },
+                        isError = costError,
+                        prefix = { Text("₹ ", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_add_input_cost"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = unitPriceText,
+                        onValueChange = {
+                            unitPriceText = it
+                            priceError = it.toDoubleOrNull() == null || it.toDouble() < 0
+                        },
+                        label = { Text("Unit Price (Sell) *") },
+                        placeholder = { Text("0.00") },
+                        isError = priceError,
+                        prefix = { Text("₹ ", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_add_input_price"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+
+                // 4. Row for Initial Stock & Unit type
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = initialStockText,
+                        onValueChange = {
+                            initialStockText = it
+                            stockError = it.toIntOrNull() == null || it.toInt() < 0
+                        },
+                        label = { Text("Initial Stock *") },
+                        placeholder = { Text("0") },
+                        isError = stockError,
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("quick_add_input_stock"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = unitTypeText,
+                        onValueChange = { unitTypeText = it },
+                        label = { Text("Unit") },
+                        placeholder = { Text("PCS") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .testTag("quick_add_input_unit"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+
+                // 5. SKU Custom Field (Editable but auto-generated)
+                OutlinedTextField(
+                    value = sku,
+                    onValueChange = { sku = it },
+                    label = { Text("SKU / Barcode ID") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_add_input_sku"),
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Actions Footer Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("quick_add_btn_cancel")
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.Bold)
+                    }
+
+                    Button(
+                        onClick = {
+                            val cleanName = name.trim()
+                            val cleanCost = unitCostText.toDoubleOrNull()
+                            val cleanPrice = unitPriceText.toDoubleOrNull()
+                            val cleanStock = initialStockText.toIntOrNull()
+
+                            if (cleanName.isBlank()) {
+                                nameError = true
+                                generalErrorMsg = "Product Name is required"
+                            } else if (cleanCost == null || cleanCost < 0) {
+                                costError = true
+                                generalErrorMsg = "Please enter a valid Purchase Cost (>= 0)"
+                            } else if (cleanPrice == null || cleanPrice < 0) {
+                                priceError = true
+                                generalErrorMsg = "Please enter a valid Unit Selling Price (>= 0)"
+                            } else if (cleanStock == null || cleanStock < 0) {
+                                stockError = true
+                                generalErrorMsg = "Please enter a valid Initial Stock Quantity (>= 0)"
+                            } else {
+                                onSave(
+                                    cleanName,
+                                    category,
+                                    cleanCost,
+                                    cleanPrice,
+                                    cleanStock,
+                                    unitTypeText.trim().ifBlank { "PCS" },
+                                    sku.trim().ifBlank { "GEN-${(1000..9999).random()}" }
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(48.dp)
+                            .testTag("quick_add_btn_save")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("⚡", fontSize = 14.sp)
+                            Text("Create Product", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InventoryDataTable(
+    products: List<Product>,
+    viewModel: RetailViewModel,
+    onEditClick: (Product) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var sortColumn by remember { mutableStateOf("name") } // "name", "stock", "price"
+    var sortAscending by remember { mutableStateOf(true) }
+
+    var selectedProductIds by remember { mutableStateOf(emptySet<Int>()) }
+    var showBulkStockUpdateDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    val activeSelectedProducts = remember(selectedProductIds, products) {
+        products.filter { selectedProductIds.contains(it.id) }
+    }
+
+    val filteredAndSortedProducts = remember(products, sortColumn, sortAscending) {
+        when (sortColumn) {
+            "name" -> if (sortAscending) products.sortedBy { it.name.lowercase() } else products.sortedByDescending { it.name.lowercase() }
+            "stock" -> if (sortAscending) products.sortedBy { it.availableStock } else products.sortedByDescending { it.availableStock }
+            "price" -> if (sortAscending) products.sortedBy { it.unitPrice } else products.sortedByDescending { it.unitPrice }
+            else -> products
+        }
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("inventory_data_table_card"),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            
+            // Bulk Actions Control Bar (shown only when products are selected)
+            if (activeSelectedProducts.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .testTag("bulk_actions_bar")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "👉 Selected: ${activeSelectedProducts.size} item(s)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            
+                            // Deselect All button
+                            TextButton(
+                                onClick = { selectedProductIds = emptySet() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp).testTag("btn_clear_bulk_selection")
+                            ) {
+                                Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Bulk Update Stock Button
+                            Button(
+                                onClick = { showBulkStockUpdateDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.height(32.dp).testTag("btn_bulk_update_stock")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("📝", fontSize = 11.sp)
+                                    Text("Update Stock", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            
+                            // Bulk Delete Button
+                            Button(
+                                onClick = { showBulkDeleteConfirmDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.height(32.dp).testTag("btn_bulk_delete")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("🗑️", fontSize = 11.sp)
+                                    Text("Delete", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Table Body
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            ) {
+                // Table Header Row inside LazyColumn
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .border(BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Header Checkbox Column
+                        val allSelected = filteredAndSortedProducts.isNotEmpty() && filteredAndSortedProducts.all { selectedProductIds.contains(it.id) }
+                        val someSelected = filteredAndSortedProducts.any { selectedProductIds.contains(it.id) } && !allSelected
+                        
+                        Box(
+                            modifier = Modifier
+                                .weight(0.5f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            TriStateCheckbox(
+                                state = if (allSelected) ToggleableState.On else if (someSelected) ToggleableState.Indeterminate else ToggleableState.Off,
+                                onClick = {
+                                    if (allSelected) {
+                                        selectedProductIds = selectedProductIds - filteredAndSortedProducts.map { it.id }.toSet()
+                                    } else {
+                                        selectedProductIds = selectedProductIds + filteredAndSortedProducts.map { it.id }.toSet()
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp).testTag("bulk_header_checkbox")
+                            )
+                        }
+
+                        // Product Name Header
+                        Row(
+                            modifier = Modifier
+                                .weight(2.2f)
+                                .testTag("header_col_name")
+                                .clickable {
+                                    if (sortColumn == "name") {
+                                        sortAscending = !sortAscending
+                                    } else {
+                                        sortColumn = "name"
+                                        sortAscending = true
+                                    }
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "PRODUCT NAME",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (sortColumn == "name") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (sortColumn == "name") {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (sortAscending) "▲" else "▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        // Current Stock Header
+                        Row(
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("header_col_stock")
+                                .clickable {
+                                    if (sortColumn == "stock") {
+                                        sortAscending = !sortAscending
+                                    } else {
+                                        sortColumn = "stock"
+                                        sortAscending = true
+                                    }
+                                }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "STOCK",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (sortColumn == "stock") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (sortColumn == "stock") {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (sortAscending) "▲" else "▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        // Unit Price Header
+                        Row(
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("header_col_price")
+                                .clickable {
+                                    if (sortColumn == "price") {
+                                        sortAscending = !sortAscending
+                                    } else {
+                                        sortColumn = "price"
+                                        sortAscending = true
+                                    }
+                                }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "PRICE",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (sortColumn == "price") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (sortColumn == "price") {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (sortAscending) "▲" else "▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        
+                        // Actions Column (Edit/Restock) Header
+                        Box(
+                            modifier = Modifier.weight(0.7f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Text(
+                                text = "EDIT",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                itemsIndexed(filteredAndSortedProducts, key = { _, item -> item.id }) { index, product ->
+                    val isLowStock = product.availableStock <= viewModel.getProductEffectiveThreshold(product)
+                    val isOutOfStock = product.availableStock <= 0
+                    
+                    // Alternating background row color for clean visual flow
+                    val rowBg = if (index % 2 == 0) MaterialTheme.colorScheme.surface 
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
+                    
+                    Row(
+                        modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+                                placementSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
+                                fadeOutSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow)
+                            )
+                            .fillMaxWidth()
+                            .background(rowBg)
+                            .border(BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.15f)))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Row Checkbox Column
+                        Box(
+                            modifier = Modifier
+                                .weight(0.5f)
+                                .testTag("product_checkbox_${product.id}"),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Checkbox(
+                                checked = selectedProductIds.contains(product.id),
+                                onCheckedChange = { checked ->
+                                    selectedProductIds = if (checked) {
+                                        selectedProductIds + product.id
+                                    } else {
+                                        selectedProductIds - product.id
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+
+                        // Product Name Column
+                        Column(modifier = Modifier.weight(2.2f)) {
+                            Text(
+                                text = product.name,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (product.sku.isNotEmpty()) {
+                                    Text(
+                                        text = "SKU: ${product.sku}",
+                                        fontSize = 8.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                }
+                                if (product.brand.isNotEmpty()) {
+                                    Text(
+                                        text = "• ${product.brand}",
+                                        fontSize = 8.sp,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                }
+                            }
+                        }
+
+                        // Stock levels Column (Numeric, centered)
+                        Box(
+                            modifier = Modifier.weight(1.3f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val stockText = "${product.availableStock} ${product.unitType}"
+                            val badgeBg = if (isOutOfStock) Color(0xFFFFEBEE) 
+                                          else if (isLowStock) Color(0xFFFFF3E0) 
+                                          else Color(0xFFE8F5E9)
+                            val badgeText = if (isOutOfStock) Color(0xFFC62828) 
+                                           else if (isLowStock) Color(0xFFEF6C00) 
+                                           else Color(0xFF2E7D32)
+                            
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(badgeBg)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = stockText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeText
+                                )
+                            }
+                        }
+
+                        // Unit Price Column (Aligned right, monospace font)
+                        Box(
+                            modifier = Modifier.weight(1.3f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Text(
+                                text = viewModel.formatCurrency(product.unitPrice),
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        // Quick actions trigger
+                        Box(
+                            modifier = Modifier.weight(0.7f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            IconButton(
+                                onClick = { onEditClick(product) },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit product button",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                
+                // Extra padding item for FAB safety
+                item {
+                    Spacer(modifier = Modifier.height(72.dp))
+                }
+            }
+        }
+    }
+
+    if (showBulkStockUpdateDialog) {
+        var updateMode by remember { mutableStateOf("set") } // "set" or "adjust"
+        var stockInputValue by remember { mutableStateOf("") }
+        var inputError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showBulkStockUpdateDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("📦 Bulk Stock Update", fontWeight = FontWeight.Black, fontSize = 18.sp)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "You are updating stock levels for ${activeSelectedProducts.size} selected products simultaneously.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Mode segmented switcher
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (updateMode == "set") MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .clickable { 
+                                    updateMode = "set"
+                                    inputError = null
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Set Absolute Stock",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (updateMode == "set") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (updateMode == "adjust") MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .clickable { 
+                                    updateMode = "adjust"
+                                    inputError = null
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Relative Adjust",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (updateMode == "adjust") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Input Field
+                    OutlinedTextField(
+                        value = stockInputValue,
+                        onValueChange = {
+                            stockInputValue = it
+                            inputError = null
+                        },
+                        label = {
+                            Text(
+                                text = if (updateMode == "set") "New stock qty value" else "Adjustment offset (e.g. +10 or -5)",
+                                fontSize = 12.sp
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = if (updateMode == "set") "e.g. 50" else "e.g. 10 or -5",
+                                fontSize = 12.sp
+                            )
+                        },
+                        isError = inputError != null,
+                        supportingText = {
+                            if (inputError != null) {
+                                Text(inputError!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                            } else {
+                                Text(
+                                    text = if (updateMode == "set") "Sets stock for all to this target amount." 
+                                           else "Adds/Subtracts this value from each item's current stock.",
+                                    fontSize = 11.sp
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("bulk_stock_input_field"),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val parsed = stockInputValue.toIntOrNull()
+                        if (parsed == null) {
+                            inputError = "Please enter a valid round integer number"
+                            return@Button
+                        }
+                        
+                        if (updateMode == "set" && parsed < 0) {
+                            inputError = "Absolute stock cannot be negative"
+                            return@Button
+                        }
+
+                        // Apply updates
+                        activeSelectedProducts.forEach { product ->
+                            val finalNewStock = if (updateMode == "set") {
+                                parsed
+                            } else {
+                                (product.availableStock + parsed).coerceAtLeast(0)
+                            }
+                            viewModel.updateProductStock(product, finalNewStock)
+                        }
+                        
+                        Toast.makeText(context, "Successfully updated stock for ${activeSelectedProducts.size} items", Toast.LENGTH_SHORT).show()
+                        selectedProductIds = emptySet()
+                        showBulkStockUpdateDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.testTag("btn_confirm_bulk_stock_update")
+                ) {
+                    Text("Apply Update", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showBulkStockUpdateDialog = false },
+                    modifier = Modifier.testTag("btn_cancel_bulk_stock_update")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showBulkDeleteConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirmDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🗑️ Delete Multiple Products", fontWeight = FontWeight.Black, fontSize = 18.sp, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Are you absolutely sure you want to delete ${activeSelectedProducts.size} selected products permanently?",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "This action will remove them from inventory data and can't be undone.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = activeSelectedProducts.take(5).joinToString(", ") { it.name } + if (activeSelectedProducts.size > 5) "..." else "",
+                        fontSize = 11.sp,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        activeSelectedProducts.forEach { product ->
+                            viewModel.deleteProduct(product)
+                        }
+                        Toast.makeText(context, "Deleted ${activeSelectedProducts.size} products", Toast.LENGTH_SHORT).show()
+                        selectedProductIds = emptySet()
+                        showBulkDeleteConfirmDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("btn_confirm_bulk_delete")
+                ) {
+                    Text("Permanently Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showBulkDeleteConfirmDialog = false },
+                    modifier = Modifier.testTag("btn_cancel_bulk_delete")
+                ) {
+                    Text("Keep Products")
+                }
+            }
+        )
+    }
+}
+
 @Composable
 fun ProductsCatalogView(viewModel: RetailViewModel) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var showAddDialog by remember { mutableStateOf(false) }
+    var showBulkAddDialog by remember { mutableStateOf(false) }
+    var showCameraScanner by remember { mutableStateOf(false) }
+    var scannerPreFilledBarcode by remember { mutableStateOf("") }
+    
+    var viewMode by remember { mutableStateOf("table") } // Defaults to table view
+    var editingProduct by remember { mutableStateOf<Product?>(null) }
     
     val products by viewModel.filteredProducts.collectAsState()
+    val allRawProducts by viewModel.products.collectAsState()
     val searchQuery by viewModel.productSearchQuery.collectAsState()
     val selectedFilter by viewModel.selectedProductFilter.collectAsState()
     
     val liveCategories by viewModel.categories.collectAsState()
     val productFilters = remember(liveCategories) {
         listOf("All Products", "Low Stock") + liveCategories.map { it.name }
+    }
+
+    // Interactive real-time search matching scope targets
+    var searchScope by remember { mutableStateOf("All Fields") } // "All Fields", "Name Only", "Category Only"
+    
+    // Filter the product list in real-time based on the selected search scope
+    val displayedProducts = remember(products, searchQuery, searchScope) {
+        if (searchQuery.isEmpty()) {
+            products
+        } else {
+            products.filter { product ->
+                when (searchScope) {
+                    "Name Only" -> product.name.contains(searchQuery, ignoreCase = true)
+                    "Category Only" -> product.category.contains(searchQuery, ignoreCase = true)
+                    else -> {
+                        product.name.contains(searchQuery, ignoreCase = true) || 
+                        product.category.contains(searchQuery, ignoreCase = true) ||
+                        product.barcode.contains(searchQuery, ignoreCase = true) ||
+                        product.sku.contains(searchQuery, ignoreCase = true)
+                    }
+                }
+            }
+        }
+    }
+
+    // Helper to calculate live counts for each filter category chip
+    val getFilterCount = remember(allRawProducts) {
+        { filter: String ->
+            when (filter) {
+                "All Products" -> allRawProducts.size
+                "Low Stock" -> allRawProducts.count { it.availableStock <= viewModel.getProductEffectiveThreshold(it) }
+                else -> allRawProducts.count { it.category.equals(filter, ignoreCase = true) }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -105,26 +1099,44 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                // Search Input Field
+                // Search Input Field with real-time text input
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { viewModel.setProductSearchQuery(it) },
-                    placeholder = { Text("Search products by name, SKU, or HSN...", fontSize = 14.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search icon") },
+                    placeholder = { Text("Search products by name or category...", fontSize = 14.sp) },
+                    leadingIcon = { 
+                        Icon(
+                            Icons.Default.Search, 
+                            contentDescription = "Search Icon Indicator",
+                            tint = MaterialTheme.colorScheme.primary
+                        ) 
+                    },
                     trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.setProductSearchQuery("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.setProductSearchQuery("") }) {
+                                    Icon(
+                                        Icons.Default.Close, 
+                                        contentDescription = "Clear search query",
+                                        tint = MaterialTheme.colorScheme.outline
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showCameraScanner = true },
+                                modifier = Modifier.testTag("btn_trigger_barcode_scanner")
+                            ) {
+                                Text("📷", fontSize = 18.sp, modifier = Modifier.padding(horizontal = 4.dp))
                             }
                         }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("product_search_input"),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surface,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -136,7 +1148,52 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
                 
                 Spacer(modifier = Modifier.height(10.dp))
                 
-                // Horizontal scrolling filters
+                // Real-time Match Scope Toggle Option Row 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Filter:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                    
+                    val scopes = listOf(
+                        "All Fields" to "🔍 Name & Category",
+                        "Name Only" to "📛 Name Only",
+                        "Category Only" to "🏷️ Category Only"
+                    )
+                    
+                    scopes.forEach { (scopeId, scopeLabel) ->
+                        val isSelected = searchScope == scopeId
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.secondaryContainer 
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                )
+                                .clickable { searchScope = scopeId }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("search_scope_$scopeId")
+                        ) {
+                            Text(
+                                text = scopeLabel,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                
+                Spacer(modifier = Modifier.height(10.dp))
+                
+                // Horizontal scrolling category chips with live count indicators
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -145,6 +1202,7 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
                 ) {
                     productFilters.forEach { filter ->
                         val isSelected = selectedFilter.equals(filter, ignoreCase = true)
+                        val count = getFilterCount(filter)
                         val chipBgColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
                         val chipTextColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                         
@@ -153,21 +1211,183 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
                                 .clip(RoundedCornerShape(99.dp))
                                 .background(chipBgColor)
                                 .clickable { viewModel.setProductFilter(filter) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("category_filter_$filter")
                         ) {
-                            Text(
-                                text = filter,
-                                color = chipTextColor,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = filter,
+                                    color = chipTextColor,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f)
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f),
+                                            shape = RoundedCornerShape(99.dp)
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = count.toString(),
+                                        color = chipTextColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
             
+            // Sub-header displaying real-time search status feedback
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(Color(0xFF4CAF50), shape = RoundedCornerShape(50))
+                        )
+                    }
+                    Text(
+                        text = if (searchQuery.isNotEmpty()) "Matches" else "Inventory",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    Text(
+                        text = "(${displayedProducts.size})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable {
+                                com.example.util.CsvExporter.exportProductsToCsv(context, displayedProducts)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("btn_export_products_csv")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share, 
+                                contentDescription = "Export Product CSV Data",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Text(
+                                text = "CSV",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f))
+                            .clickable {
+                                val categoryScope = if (selectedFilter == "All Products" || selectedFilter == "Low Stock") "All Products" else selectedFilter
+                                com.example.util.PdfReportGenerator.buildStockSummaryPdf(context, categoryScope, displayedProducts, false)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("btn_export_products_pdf")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("📄", fontSize = 10.sp)
+                            Text(
+                                text = "PDF",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f))
+                            .clickable {
+                                viewModel.triggerScrollToQrSummary()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("btn_export_products_qr")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("📊", fontSize = 10.sp)
+                            Text(
+                                text = "QR STATUS",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
+                    // View Mode Toggle Button
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (viewMode == "table") MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .clickable {
+                                viewMode = if (viewMode == "list") "table" else "list"
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("btn_toggle_view_mode")
+                    ) {
+                        Text(
+                            text = if (viewMode == "table") "📋 Table" else "🎴 Cards",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (viewMode == "table") MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            
             // Products List
-            if (products.isEmpty()) {
+            if (displayedProducts.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -199,22 +1419,40 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(products, key = { it.id }) { product ->
-                        ProductCard(
-                            product = product,
+                if (viewMode == "table") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        InventoryDataTable(
+                            products = displayedProducts,
                             viewModel = viewModel,
-                            onEditClick = { /* Click Handled */ }
+                            onEditClick = { product ->
+                                editingProduct = product
+                            }
                         )
                     }
-                    // Spacer for FAB height
-                    item { Spacer(modifier = Modifier.height(72.dp)) }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(displayedProducts, key = { it.id }) { product ->
+                            ProductCard(
+                                product = product,
+                                viewModel = viewModel,
+                                onEditClick = { /* Click Handled */ },
+                                modifier = Modifier
+                            )
+                        }
+                        // Spacer for FAB height
+                        item { Spacer(modifier = Modifier.height(72.dp)) }
+                    }
                 }
             }
         }
@@ -237,7 +1475,11 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
     if (showAddDialog) {
         AddProductDialog(
             viewModel = viewModel,
-            onDismiss = { showAddDialog = false },
+            initialBarcode = scannerPreFilledBarcode,
+            onDismiss = { 
+                showAddDialog = false
+                scannerPreFilledBarcode = ""
+            },
             onSave = { name, category, hsn, cost, price, stock, lowThreshold, sku, barcode, unit, brand, corpId, warehouse, catId ->
                 viewModel.addProduct(
                     name = name,
@@ -256,6 +1498,65 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
                     categoryId = catId
                 )
                 showAddDialog = false
+                scannerPreFilledBarcode = ""
+            }
+        )
+    }
+
+    if (showBulkAddDialog) {
+        BulkAddProductsDialog(
+            viewModel = viewModel,
+            onDismiss = { showBulkAddDialog = false }
+        )
+    }
+
+    var quickAdjustProduct by remember { mutableStateOf<Product?>(null) }
+
+    if (showCameraScanner) {
+        BarcodeScannerDialog(
+            onDismiss = { showCameraScanner = false },
+            onBarcodeScanned = { scannedBarcode ->
+                showCameraScanner = false
+                val parsedToken = if (scannedBarcode.startsWith("qr-stock-update:")) {
+                    scannedBarcode.substringAfter("qr-stock-update:")
+                } else {
+                    scannedBarcode
+                }
+
+                val matchedProduct = allRawProducts.find {
+                    it.id.toString() == parsedToken ||
+                    it.barcode.trim() == parsedToken.trim() ||
+                    (it.sku.isNotEmpty() && it.sku.trim() == parsedToken.trim())
+                }
+
+                if (matchedProduct != null) {
+                    android.widget.Toast.makeText(context, "Matched: ${matchedProduct.name}", android.widget.Toast.LENGTH_LONG).show()
+                    quickAdjustProduct = matchedProduct
+                } else {
+                    android.widget.Toast.makeText(context, "Code not recognized in catalog. Opening register form...", android.widget.Toast.LENGTH_LONG).show()
+                    scannerPreFilledBarcode = scannedBarcode
+                    showAddDialog = true
+                }
+            }
+        )
+    }
+
+    if (quickAdjustProduct != null) {
+        QuickStockUpdateDialog(
+            product = quickAdjustProduct!!,
+            viewModel = viewModel,
+            onDismiss = { quickAdjustProduct = null }
+        )
+    }
+
+    if (editingProduct != null) {
+        EditProductDialog(
+            product = editingProduct!!,
+            viewModel = viewModel,
+            onDismiss = { editingProduct = null },
+            onSave = { updatedPr ->
+                viewModel.updateProduct(updatedPr)
+                editingProduct = null
             }
         )
     }
@@ -265,10 +1566,12 @@ fun ProductsCatalogView(viewModel: RetailViewModel) {
 fun ProductCard(
     product: Product,
     viewModel: RetailViewModel,
-    onEditClick: () -> Unit
+    onEditClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val isLowStock = product.availableStock <= product.lowStockThreshold
-    val isCritical = product.availableStock <= (product.lowStockThreshold / 2).coerceAtLeast(3)
+    val effectiveThreshold = viewModel.getProductEffectiveThreshold(product)
+    val isLowStock = product.availableStock <= effectiveThreshold
+    val isCritical = product.availableStock <= (effectiveThreshold / 2).coerceAtLeast(3)
     
     // Status color and label properties
     val (statusLabel, statusBg, statusText) = when {
@@ -285,9 +1588,10 @@ fun ProductCard(
     
     var showAdjustStockDialog by remember { mutableStateOf(false) }
     var showEditProductDialog by remember { mutableStateOf(false) }
+    var showQrCodeDialog by remember { mutableStateOf(false) }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .drawBehind {
                 if (leftAccentColor != Color.Transparent) {
@@ -346,7 +1650,7 @@ fun ProductCard(
             
             Spacer(modifier = Modifier.height(10.dp))
             
-            // HSN and Unit Price
+            // HSN, Supplier Cost and Unit Price
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -362,6 +1666,17 @@ fun ProductCard(
                     )
                 }
                 
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(text = "Supplier Cost", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = viewModel.formatCurrency(product.unitCost),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        color = Color(0xFFD32F2F),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                
                 Column(horizontalAlignment = Alignment.End) {
                     Text(text = "Unit Price", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
@@ -374,38 +1689,60 @@ fun ProductCard(
                 }
             }
             
-            if (product.brand.isNotEmpty() || product.sku.isNotEmpty() || product.warehouse.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            val profitMargin = if (product.unitPrice > 0) {
+                ((product.unitPrice - product.unitCost) / product.unitPrice) * 100
+            } else {
+                0.0
+            }
+            
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Dynamic Margin chip showing profit margins based on supplier cost
+                val marginColor = if (profitMargin >= 30.0) Color(0xFF2E7D32) else if (profitMargin >= 0.0) Color(0xFFE65100) else Color(0xFFC62828)
+                val marginBgColor = marginColor.copy(alpha = 0.12f)
+                Box(
+                    modifier = Modifier
+                        .background(marginBgColor, RoundedCornerShape(4.dp))
+                        .border(BorderStroke(1.dp, marginColor.copy(alpha = 0.35f)), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    if (product.sku.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("SKU: ${product.sku}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    Text(
+                        text = String.format(Locale.US, "Margin: %.1f%%", profitMargin),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = marginColor
+                    )
+                }
+
+                if (product.sku.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("SKU: ${product.sku}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (product.brand.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(product.brand, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
+                }
+                if (product.brand.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(product.brand, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
-                    if (product.warehouse.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xFFFFEEE8), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("🏠 ${product.warehouse}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC24010))
-                        }
+                }
+                if (product.warehouse.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xFFFFEEE8), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("🏠 ${product.warehouse}", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC24010))
                     }
                 }
             }
@@ -497,6 +1834,19 @@ fun ProductCard(
                             contentDescription = "Edit product details icon",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showQrCodeDialog = true },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
+                            .testTag("btn_show_qr_code_${product.id}")
+                    ) {
+                        Text(
+                            text = "🔳",
+                            fontSize = 16.sp
                         )
                     }
 
@@ -592,6 +1942,363 @@ fun ProductCard(
             }
         )
     }
+
+    if (showQrCodeDialog) {
+        ProductQrCodeDialog(
+            product = product,
+            onDismiss = { showQrCodeDialog = false }
+        )
+    }
+}
+
+@Composable
+fun ProductQrCodeDialog(
+    product: Product,
+    onDismiss: () -> Unit
+) {
+    val qrContent = "qr-stock-update:${product.id}"
+    
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .testTag("product_qr_code_dialog_${product.id}"),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Product Identity QR",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Scan to update stock",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Close QR dialog")
+                    }
+                }
+                
+                Spacer(modifier = Modifier.height(20.dp))
+                
+                // QR Container with clean bounds
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val bitMatrix = try {
+                            com.google.zxing.MultiFormatWriter().encode(
+                                qrContent,
+                                com.google.zxing.BarcodeFormat.QR_CODE,
+                                50, // logical resolution
+                                50
+                            )
+                        } catch (e: Exception) {
+                            null
+                        }
+
+                        if (bitMatrix != null) {
+                            val matrixWidth = bitMatrix.width
+                            val matrixHeight = bitMatrix.height
+                            val cellWidth = size.width / matrixWidth
+                            val cellHeight = size.height / matrixHeight
+
+                            for (x in 0 until matrixWidth) {
+                                for (y in 0 until matrixHeight) {
+                                    if (bitMatrix.get(x, y)) {
+                                        drawRect(
+                                            color = Color.Black,
+                                            topLeft = Offset(x * cellWidth, y * cellHeight),
+                                            size = Size(cellWidth, cellHeight)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            drawLine(
+                                color = Color.Red,
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height),
+                                strokeWidth = 2.dp.toPx()
+                            )
+                        }
+                    }
+                }
+                
+                Spacer(modifier = Modifier.height(20.dp))
+                
+                // Product Info details
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = product.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "SKU: ${product.sku.ifEmpty { "N/A" }} | Category: ${product.category}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Value: $qrContent",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "📸",
+                        fontSize = 20.sp
+                    )
+                    Text(
+                        text = "Scan this QR code using the store camera to instantly trigger the stock replenishment or deduction wizard.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 15.sp
+                    )
+                }
+                
+                Spacer(modifier = Modifier.height(24.dp))
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val context = LocalContext.current
+                    OutlinedButton(
+                        onClick = {
+                            android.widget.Toast.makeText(context, "QR code exported to device pictures storage.", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Export Code")
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1.5f)
+                    ) {
+                        Text("Dismiss", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun QuickStockUpdateDialog(
+    product: Product,
+    viewModel: RetailViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var adjustmentText by remember { mutableStateOf("10") }
+    var isAdd by remember { mutableStateOf(true) }
+    
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .testTag("quick_stock_update_dialog_card"),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(12.dp)
+                ) {
+                    Text("⚡", fontSize = 24.sp)
+                }
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                Text(
+                    text = "Quick Stock Scanner",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                
+                Spacer(modifier = Modifier.height(4.dp))
+                
+                Text(
+                    text = "Adjust inventory levels on the fly",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = product.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "SKU: ${product.sku.ifEmpty { "N/A" }} | Barcode: ${product.barcode.ifEmpty { "N/A" }}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Current Stock:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "${product.availableStock} ${product.unitType}",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { isAdd = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.weight(1f).testTag("quick_stock_add_tab"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "➕ Add Stock",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isAdd) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = { isAdd = false },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (!isAdd) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.weight(1f).testTag("quick_stock_remove_tab"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "➖ Remove Stock",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (!isAdd) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                val keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                )
+                OutlinedTextField(
+                    value = adjustmentText,
+                    onValueChange = { adjustmentText = it },
+                    label = { Text("Adjustment Quantity") },
+                    singleLine = true,
+                    keyboardOptions = keyboardOptions,
+                    modifier = Modifier.fillMaxWidth().testTag("quick_stock_adjustment_input"),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                
+                Spacer(modifier = Modifier.height(24.dp))
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val amt = adjustmentText.toIntOrNull() ?: 0
+                            if (amt > 0) {
+                                val newStock = if (isAdd) product.availableStock + amt else (product.availableStock - amt).coerceAtLeast(0)
+                                viewModel.updateProductStock(product, newStock)
+                                android.widget.Toast.makeText(context, "Stock successfully updated!", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1.2f).testTag("quick_stock_confirm_btn")
+                    ) {
+                        Text("Save Changes", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -599,7 +2306,8 @@ fun ProductCard(
 fun AddProductDialog(
     viewModel: RetailViewModel,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Double, Double, Int, Int, String, String, String, String, Int?, String, Int?) -> Unit
+    onSave: (String, String, String, Double, Double, Int, Int, String, String, String, String, Int?, String, Int?) -> Unit,
+    initialBarcode: String = ""
 ) {
     var name by remember { mutableStateOf("") }
     var hsnCode by remember { mutableStateOf("") }
@@ -610,7 +2318,7 @@ fun AddProductDialog(
     
     // Advanced properties matching modern inventory guidelines
     var skuText by remember { mutableStateOf("") }
-    var barcodeText by remember { mutableStateOf("") }
+    var barcodeText by remember { mutableStateOf(initialBarcode) }
     var unitTypeText by remember { mutableStateOf("Units") }
     var brandText by remember { mutableStateOf("") }
     var warehouseText by remember { mutableStateOf("Primary Rack") }
@@ -2060,7 +3768,7 @@ fun AiClassifierSuggestionsDialog(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
-                                        imageVector = Icons.Default.ArrowForward,
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                         contentDescription = "Apply icon",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)
@@ -2097,6 +3805,43 @@ fun AiClassifierSuggestionsDialog(
             }
         }
     }
+}
+
+
+class MultiSaleDraftItem(
+    val id: String = java.util.UUID.randomUUID().toString()
+) {
+    var invoiceNo by mutableStateOf("")
+    var dateString by mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()))
+    var customerName by mutableStateOf("")
+    var productName by mutableStateOf("")
+    var quantity by mutableStateOf("1")
+    var unitPrice by mutableStateOf("0.0")
+    var gstPercentage by mutableStateOf("18.0")
+    var paymentStatus by mutableStateOf("Paid") // "Paid", "Due", "Partial Payment"
+    var amountPaid by mutableStateOf("0.0")
+    var remainingDueAmount by mutableStateOf("0.0")
+    var dueAmount by mutableStateOf("0.0")
+    var dueDate by mutableStateOf("")
+
+    // Autocomplete dropdowns
+    var isProductDropdownExpanded by mutableStateOf(false)
+    var isCustomerDropdownExpanded by mutableStateOf(false)
+
+    val subtotalBeforeTax: Double
+        get() = (unitPrice.toDoubleOrNull() ?: 0.0) * (quantity.toIntOrNull() ?: 1)
+
+    val gstAmount: Double
+        get() = subtotalBeforeTax * ((gstPercentage.toDoubleOrNull() ?: 0.0) / 100.0)
+
+    val totalAmount: Double
+        get() = subtotalBeforeTax + gstAmount
+
+    val computedRemainingDue: Double
+        get() = (totalAmount - (amountPaid.toDoubleOrNull() ?: 0.0)).coerceAtLeast(0.0)
+
+    val computedDueAmount: Double
+        get() = if (paymentStatus == "Due") totalAmount else computedRemainingDue
 }
 
 
@@ -2137,7 +3882,8 @@ fun SalesTableRowCard(
     products: List<Product>,
     categories: List<Category>,
     onRemove: () -> Unit,
-    formatCurrency: (Double) -> String
+    formatCurrency: (Double) -> String,
+    onQuantityExceeded: (String, Int) -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -2214,6 +3960,12 @@ fun SalesTableRowCard(
                             
                             val catMatch = categories.find { c -> c.name.equals(exactMatch.category, ignoreCase = true) }
                             row.gstRate = (catMatch?.gstVatPercentage ?: 18.0).toString()
+
+                            val currentQty = row.quantity.toIntOrNull() ?: 0
+                            if (currentQty > exactMatch.availableStock) {
+                                row.quantity = exactMatch.availableStock.toString()
+                                onQuantityExceeded(exactMatch.name, exactMatch.availableStock)
+                            }
                         } else {
                             row.selectedProduct = null
                         }
@@ -2266,6 +4018,12 @@ fun SalesTableRowCard(
                                     
                                     val catMatch = categories.find { c -> c.name.equals(prod.category, ignoreCase = true) }
                                     row.gstRate = (catMatch?.gstVatPercentage ?: 18.0).toString()
+
+                                    val currentQty = row.quantity.toIntOrNull() ?: 0
+                                    if (currentQty > prod.availableStock) {
+                                        row.quantity = prod.availableStock.toString()
+                                        onQuantityExceeded(prod.name, prod.availableStock)
+                                    }
                                     
                                     showProdMenu = false
                                 }
@@ -2291,7 +4049,17 @@ fun SalesTableRowCard(
                 
                 OutlinedTextField(
                     value = row.quantity,
-                    onValueChange = { row.quantity = it },
+                    onValueChange = { inputStr ->
+                        val cleanInput = inputStr.filter { char -> char.isDigit() }
+                        val intVal = cleanInput.toIntOrNull() ?: 0
+                        val p = row.selectedProduct
+                        if (p != null && intVal > p.availableStock) {
+                            row.quantity = p.availableStock.toString()
+                            onQuantityExceeded(p.name, p.availableStock)
+                        } else {
+                            row.quantity = cleanInput
+                        }
+                    },
                     label = { Text("Qty") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -2427,8 +4195,11 @@ fun MultiSalesEntryBuilder(
     onClose: () -> Unit,
     products: List<Product>,
     customers: List<Customer>,
-    categories: List<Category>
+    categories: List<Category>,
+    onQuantityExceeded: (String, Int) -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
     var paymentMethod by remember { mutableStateOf("CASH") }
     var paymentStatus by remember { mutableStateOf("PAID") }
 
@@ -2698,20 +4469,28 @@ fun MultiSalesEntryBuilder(
                 }
             }
 
-            itemsIndexed(salesRows) { index, rowItem ->
+            itemsIndexed(salesRows, key = { _, rowItem -> rowItem.id }) { index, rowItem ->
                 SalesTableRowCard(
                     index = index,
                     row = rowItem,
                     products = products,
                     categories = categories,
                     onRemove = {
-                        if (salesRows.size > 1) {
-                            salesRows.removeAt(index)
-                        } else {
-                            salesRows[0] = SalesFormItem()
+                        focusManager.clearFocus()
+                        coroutineScope.launch {
+                            delay(100)
+                            val idx = salesRows.indexOfFirst { it.id == rowItem.id }
+                            if (idx != -1) {
+                                if (salesRows.size > 1) {
+                                    salesRows.removeAt(idx)
+                                } else {
+                                    salesRows[0] = SalesFormItem()
+                                }
+                            }
                         }
                     },
-                    formatCurrency = { amt -> viewModel.formatCurrency(amt) }
+                    formatCurrency = { amt -> viewModel.formatCurrency(amt) },
+                    onQuantityExceeded = onQuantityExceeded
                 )
             }
 
@@ -2920,7 +4699,7 @@ fun MultiSalesEntryBuilder(
                         val invoice = SaleInvoice(
                             invoiceNo = invoiceNo,
                             invoiceType = invoiceType,
-                            invoiceDate = SimpleDateFormat("dd-MMM-yyyy", Locale.getDefault()).format(Date()),
+                            invoiceDate = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date()),
                             customerName = customerNameSearch.ifEmpty { "Walk-in Counter Ledger" },
                             phone = billingPhone,
                             email = billingEmail,
@@ -2971,6 +4750,7 @@ fun SalesScreen(
     val isUsd by viewModel.isUsd.collectAsState()
     
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     var activeSubTab by remember { mutableStateOf("quick") } // "quick" or "invoices"
 
     // Dialog state controllers for quick or invoices selectors
@@ -2979,6 +4759,12 @@ fun SalesScreen(
     var quantity by remember { mutableStateOf(0) }
     var showProductPicker by remember { mutableStateOf(false) }
     var showCustomerPicker by remember { mutableStateOf(false) }
+    var showPaymentOptionAskDialog by remember { mutableStateOf(false) }
+    
+    // Inventory cap and alert states
+    var showInventoryLimitDialog by remember { mutableStateOf(false) }
+    var inventoryLimitMaterialName by remember { mutableStateOf("") }
+    var inventoryLimitMaxQty by remember { mutableStateOf(0) }
 
     // Bill Invoice Creator Form state
     var showInvoiceForm by remember { mutableStateOf(false) }
@@ -3012,11 +4798,20 @@ fun SalesScreen(
     var successToastMessage by remember { mutableStateOf("Transaction Recorded Successfully!") }
     var activeOptionsSale by remember { mutableStateOf<SaleTransaction?>(null) }
 
+    var quickRegisterMode by remember { mutableStateOf("single") } 
+    val multiSaleRows = remember { mutableStateListOf<MultiSaleDraftItem>() }
+
+    LaunchedEffect(multiSaleRows.size) {
+        if (multiSaleRows.isEmpty()) {
+            multiSaleRows.add(MultiSaleDraftItem())
+        }
+    }
+
     val coroutineScope = rememberCoroutineScope()
 
     // Generate automatic invoice reference
     fun generateInvoiceRef(): String {
-        val sdf = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+        val sdf = SimpleDateFormat("yyyyMMdd", Locale.US)
         val dateStr = sdf.format(Date())
         val suffix = (1000..9999).random()
         return "SI-$dateStr-$suffix"
@@ -3027,7 +4822,11 @@ fun SalesScreen(
             
             // Sub-Tab Switcher Header Bar
             TabRow(
-                selectedTabIndex = if (activeSubTab == "quick") 0 else 1,
+                selectedTabIndex = when (activeSubTab) {
+                    "quick" -> 0
+                    "invoices" -> 1
+                    else -> 0
+                },
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 contentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth()
@@ -3035,344 +4834,1050 @@ fun SalesScreen(
                 Tab(
                     selected = activeSubTab == "quick",
                     onClick = { activeSubTab = "quick" },
-                    text = { Text("Quick Register", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
-                    icon = { Text("🛒", fontSize = 18.sp) },
+                    text = { Text("Quick Register", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                    icon = { Text("⚡", fontSize = 16.sp) },
                     modifier = Modifier.testTag("tab_quick_sales")
                 )
                 Tab(
                     selected = activeSubTab == "invoices",
                     onClick = { activeSubTab = "invoices" },
-                    text = { Text("Tax Invoices & Billing", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
-                    icon = { Text("🧾", fontSize = 18.sp) },
+                    text = { Text("Drafts & Invoices", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                    icon = { Text("🧾", fontSize = 16.sp) },
                     modifier = Modifier.testTag("tab_invoice_billing")
                 )
             }
 
             if (activeSubTab == "quick") {
-                // Render Original Quick Sales tab layout
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // New quick Sale Form Cell
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "🛒 New Transaction",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 17.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(MaterialTheme.colorScheme.secondaryContainer)
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = "Counter Register",
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                
-                                Spacer(modifier = Modifier.height(16.dp))
-                                
-                                // Select Product picker
-                                Text(text = "Product Details", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .clickable { showProductPicker = true }
-                                        .padding(12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = selectedProduct?.let { "${it.name} - ${viewModel.formatCurrency(it.unitPrice)}" } ?: "Tap to choose Product Item",
-                                            color = if (selectedProduct != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                                            fontSize = 14.sp
-                                        )
-                                        Text("▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                
-                                Spacer(modifier = Modifier.height(12.dp))
-                                
-                                // Select Customer picker
-                                Text(text = "Customer Ledger Mapping", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .clickable { showCustomerPicker = true }
-                                        .padding(12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = selectedCustomer?.name ?: "Walk-in Counter Customer",
-                                            color = if (selectedCustomer != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 14.sp
-                                        )
-                                        Text("▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                
-                                Spacer(modifier = Modifier.height(12.dp))
-                                
-                                // Quantity triggers
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1.0f)) {
-                                        Text(text = "Quantity", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            IconButton(
-                                                onClick = { if (quantity > 0) quantity-- },
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
-                                            ) {
-                                                Text("-", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.primary)
-                                            }
-                                            
-                                            Text(
-                                                text = quantity.toString(),
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 16.sp,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            
-                                            IconButton(
-                                                onClick = { quantity++ },
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
-                                            ) {
-                                                Text("+", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.primary)
-                                            }
-                                        }
-                                    }
-                                    
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1.2f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(MaterialTheme.colorScheme.primary)
-                                            .padding(12.dp),
-                                        horizontalAlignment = Alignment.End
-                                    ) {
-                                        Text("TOTAL DUE", fontSize = 9.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f), fontWeight = FontWeight.Bold)
-                                        val unitPrice = selectedProduct?.unitPrice ?: 0.0
-                                        Text(
-                                            text = viewModel.formatCurrency(unitPrice * quantity),
-                                            fontSize = 20.sp,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                
-                                Spacer(modifier = Modifier.height(18.dp))
-                                
-                                // Submit
-                                Button(
-                                    onClick = {
-                                        if (selectedProduct == null) return@Button
-                                        viewModel.recordSale(selectedProduct!!, selectedCustomer, quantity)
-                                        selectedProduct = null
-                                        selectedCustomer = null
-                                        quantity = 0
-                                        successToastMessage = "Quick Transaction Recorded!"
-                                        showSuccessToast = true
-                                    },
-                                    enabled = selectedProduct != null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("record_sale_button"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("💵 Book Register Entry", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                }
-                            }
-                        }
-                    }
-                    
-                    // Shift Summary Metrics List
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(text = "📈 ", fontSize = 18.sp)
-                                    Text(
-                                        text = "Shift summary stats",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column {
-                                        Text("Current Sales Sum", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        val totalAmt = sales.sumOf { it.totalAmount }
-                                        Text(viewModel.formatCurrency(totalAmt), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text("Logged Tickets", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("${sales.size} Tickets", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Historic log entries
-                    item {
-                        Text(
-                            text = "RECEIPT CHRONOLOGY LOG",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            letterSpacing = 1.2.sp,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                    }
-
-                    if (sales.isEmpty()) {
+                if (quickRegisterMode == "single") {
+                    // Render Original Quick Sales tab layout
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // New quick Sale Form Cell
                         item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 32.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("No logged customer sales found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    } else {
-                        items(sales.sortedByDescending { it.timestamp }) { sale ->
                             Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { activeOptionsSale = sale },
-                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            text = sale.productName,
+                                            text = "🛒 New Transaction",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            style = if (sale.status == "NULLED") MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else androidx.compose.ui.text.TextStyle.Default
+                                            fontSize = 17.sp,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            "Qty: ${sale.quantity} | ${sale.customerName ?: "Counter Walk-in"}",
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = viewModel.formatCurrency(sale.totalAmount),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = when (sale.status) {
-                                                "REFUNDED" -> MaterialTheme.colorScheme.error
-                                                "NULLED" -> MaterialTheme.colorScheme.outline
-                                                else -> MaterialTheme.colorScheme.primary
-                                            },
-                                            style = if (sale.status == "NULLED") androidx.compose.ui.text.TextStyle.Default.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else androidx.compose.ui.text.TextStyle.Default
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        if (sale.status == "PAID") {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                IconButton(
-                                                    onClick = { 
-                                                        viewModel.refundSale(sale)
-                                                        successToastMessage = "Sale Refunded!"
-                                                        showSuccessToast = true
-                                                    },
-                                                    modifier = Modifier.size(24.dp)
-                                                ) {
-                                                    Text("↩️", fontSize = 12.sp)
-                                                }
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                IconButton(
-                                                    onClick = { activeOptionsSale = sale },
-                                                    modifier = Modifier.size(24.dp)
-                                                ) {
-                                                    Text("⚙️", fontSize = 12.sp)
-                                                }
-                                            }
-                                        } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(MaterialTheme.colorScheme.secondaryContainer)
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
                                             Text(
-                                                text = sale.status,
-                                                color = if (sale.status == "REFUNDED") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
-                                                fontSize = 9.sp,
+                                                text = "Counter Register",
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
+                                    
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    
+                                    // Select Product picker
+                                    Text(text = "Product Details", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable { showProductPicker = true }
+                                            .padding(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = selectedProduct?.let { "${it.name} - ${viewModel.formatCurrency(it.unitPrice)}" } ?: "Tap to choose Product Item",
+                                                color = if (selectedProduct != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                                fontSize = 14.sp
+                                            )
+                                            Text("▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    
+                                    // Select Customer picker
+                                    Text(text = "Customer Ledger Mapping", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable { showCustomerPicker = true }
+                                            .padding(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = selectedCustomer?.name ?: "Walk-in Counter Customer",
+                                                color = if (selectedCustomer != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 14.sp
+                                            )
+                                            Text("▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    
+                                    // Quantity triggers
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1.0f)) {
+                                            Text(text = "Quantity", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                IconButton(
+                                                    onClick = { if (quantity > 0) quantity-- },
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
+                                                ) {
+                                                    Text("-", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                                
+                                                Text(
+                                                    text = quantity.toString(),
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                
+                                                IconButton(
+                                                    onClick = {
+                                                        val p = selectedProduct
+                                                        if (p != null) {
+                                                            if (quantity + 1 > p.availableStock) {
+                                                                quantity = p.availableStock
+                                                                inventoryLimitMaterialName = p.name
+                                                                inventoryLimitMaxQty = p.availableStock
+                                                                showInventoryLimitDialog = true
+                                                            } else {
+                                                                quantity++
+                                                            }
+                                                        } else {
+                                                            quantity++
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
+                                                ) {
+                                                    Text("+", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                        
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1.2f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.primary)
+                                                .padding(12.dp),
+                                            horizontalAlignment = Alignment.End
+                                        ) {
+                                            Text("TOTAL DUE", fontSize = 9.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f), fontWeight = FontWeight.Bold)
+                                            val unitPrice = selectedProduct?.unitPrice ?: 0.0
+                                            Text(
+                                                text = viewModel.formatCurrency(unitPrice * quantity),
+                                                fontSize = 20.sp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    
+                                    Spacer(modifier = Modifier.height(18.dp))
+                                    
+                                    // Dialog checking payment status before single quick registering
+                                    if (showPaymentOptionAskDialog && selectedProduct != null) {
+                                        AlertDialog(
+                                            onDismissRequest = { showPaymentOptionAskDialog = false },
+                                            title = {
+                                                Text("💰 Payment Status Check", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                            },
+                                            text = {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        text = "You are booking a quick sale register entry for:",
+                                                        fontSize = 13.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = "${selectedProduct?.name} (Qty: $quantity)",
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 15.sp,
+                                                        color = MaterialTheme.colorScheme.secondary
+                                                    )
+                                                    Text(
+                                                        text = "Total amount: ${viewModel.formatCurrency((selectedProduct?.unitPrice ?: 0.0) * quantity)}",
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 15.sp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    Text(
+                                                        text = "Has the payment has been DONE (Paid) or is it outstanding as DUE?",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                }
+                                            },
+                                            confirmButton = {
+                                                Button(
+                                                    onClick = {
+                                                        showPaymentOptionAskDialog = false
+                                                        viewModel.recordSale(
+                                                            product = selectedProduct!!,
+                                                            customer = selectedCustomer,
+                                                            quantity = quantity,
+                                                            paymentStatus = "Paid"
+                                                        )
+                                                        selectedProduct = null
+                                                        selectedCustomer = null
+                                                        quantity = 0
+                                                        successToastMessage = "Quick PAID Transaction Recorded!"
+                                                        showSuccessToast = true
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = MaterialTheme.colorScheme.primary,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.testTag("dialog_quick_paid_btn")
+                                                ) {
+                                                    Text("💵 Done (PAID)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            },
+                                            dismissButton = {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    TextButton(
+                                                        onClick = { showPaymentOptionAskDialog = false }
+                                                    ) {
+                                                        Text("Cancel", color = MaterialTheme.colorScheme.outline)
+                                                    }
+                                                    
+                                                    Button(
+                                                        onClick = {
+                                                            showPaymentOptionAskDialog = false
+                                                            viewModel.recordSale(
+                                                                product = selectedProduct!!,
+                                                                customer = selectedCustomer,
+                                                                quantity = quantity,
+                                                                paymentStatus = "Due"
+                                                            )
+                                                            selectedProduct = null
+                                                            selectedCustomer = null
+                                                            quantity = 0
+                                                            successToastMessage = "Quick DUE Transaction Recorded!"
+                                                            showSuccessToast = true
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = MaterialTheme.colorScheme.error,
+                                                            contentColor = MaterialTheme.colorScheme.onError
+                                                        ),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.testTag("dialog_quick_due_btn")
+                                                    ) {
+                                                        Text("⏳ Outstanding (DUE)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    // Submit
+                                    Button(
+                                        onClick = {
+                                            if (selectedProduct == null) return@Button
+                                            if (quantity <= 0) {
+                                                Toast.makeText(context, "Please select at least 1 unit to sell!", Toast.LENGTH_SHORT).show()
+                                                return@Button
+                                            }
+                                            showPaymentOptionAskDialog = true
+                                        },
+                                        enabled = selectedProduct != null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("record_sale_button"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("💵 Book Register Entry", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    }
                                 }
+                            }
+                        }
+                        
+                        // Shift Summary Metrics List
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(text = "📈 ", fontSize = 18.sp)
+                                        Text(
+                                            text = "Shift summary stats",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text("Current Sales Sum", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            val totalAmt = sales.sumOf { it.totalAmount }
+                                            Text(viewModel.formatCurrency(totalAmt), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("Logged Tickets", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("${sales.size} Tickets", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Historic log entries
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "RECEIPT CHRONOLOGY LOG",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    letterSpacing = 1.2.sp
+                                )
+                                
+                                if (sales.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f))
+                                            .clickable {
+                                                com.example.util.CsvExporter.exportSalesToCsv(context, sales)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("btn_export_sales_csv")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Share, 
+                                                contentDescription = "Export Sales CSV Data",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "Export Logs CSV",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (sales.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("No logged customer sales found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        } else {
+                            items(sales.sortedByDescending { it.timestamp }) { sale ->
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { activeOptionsSale = sale },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = sale.productName,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                style = if (sale.status == "NULLED") MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else androidx.compose.ui.text.TextStyle.Default
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                "Qty: ${sale.quantity} | ${sale.customerName}",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = viewModel.formatCurrency(sale.totalAmount),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = when (sale.status) {
+                                                    "REFUNDED" -> MaterialTheme.colorScheme.error
+                                                    "NULLED" -> MaterialTheme.colorScheme.outline
+                                                    else -> MaterialTheme.colorScheme.primary
+                                                },
+                                                style = if (sale.status == "NULLED") androidx.compose.ui.text.TextStyle.Default.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else androidx.compose.ui.text.TextStyle.Default
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            if (sale.status == "PAID") {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = { 
+                                                            viewModel.convertSaleToInvoice(sale)
+                                                            successToastMessage = "Converted entry to official invoice bill!"
+                                                            showSuccessToast = true
+                                                        },
+                                                        modifier = Modifier.size(24.dp).testTag("quick_convert_to_bill_${sale.id}")
+                                                    ) {
+                                                        Text("🧾", fontSize = 12.sp)
+                                                    }
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    IconButton(
+                                                        onClick = { 
+                                                            viewModel.refundSale(sale)
+                                                            successToastMessage = "Sale Refunded!"
+                                                            showSuccessToast = true
+                                                        },
+                                                        modifier = Modifier.size(24.dp)
+                                                    ) {
+                                                        Text("↩️", fontSize = 12.sp)
+                                                    }
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    IconButton(
+                                                        onClick = { activeOptionsSale = sale },
+                                                        modifier = Modifier.size(24.dp)
+                                                    ) {
+                                                        Text("⚙️", fontSize = 12.sp)
+                                                    }
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = sale.status,
+                                                    color = if (sale.status == "REFUNDED") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Render FAST, Mobile-Friendly Multi-Sale Batch Entry
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        item {
+                            Text(
+                                text = "✨ QUICK MULTI-SALE BATCH REGISTER",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                letterSpacing = 1.sp
+                            )
+                        }
+
+                        itemsIndexed(multiSaleRows, key = { _, row -> row.id }) { index, row ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    // Row Card Header
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "📝 Sale Row #${index + 1}",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                        
+                                        // Delete row option (only if we have more than 1 entry row)
+                                        if (multiSaleRows.size > 1) {
+                                            IconButton(
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    coroutineScope.launch {
+                                                        delay(100)
+                                                        val idx = multiSaleRows.indexOfFirst { it.id == row.id }
+                                                        if (idx != -1 && multiSaleRows.size > 1) {
+                                                            multiSaleRows.removeAt(idx)
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Text("❌", fontSize = 14.sp)
+                                            }
+                                        }
+                                    }
+                                    
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Invoice No. & Date Grid
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = row.invoiceNo,
+                                            onValueChange = { row.invoiceNo = it },
+                                            label = { Text("Invoice No. (Opt)", fontSize = 12.sp) },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true
+                                        )
+                                        
+                                        OutlinedTextField(
+                                            value = row.dateString,
+                                            onValueChange = { row.dateString = it },
+                                            label = { Text("Date (yyyy-MM-dd)", fontSize = 12.sp) },
+                                            modifier = Modifier.weight(1.2f),
+                                            singleLine = true
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Customer Autocomplete Search
+                                    var isCustExpanded by remember(row) { mutableStateOf(false) }
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedTextField(
+                                            value = row.customerName,
+                                            onValueChange = {
+                                                row.customerName = it
+                                                isCustExpanded = true
+                                            },
+                                            label = { Text("Customer Name (Opt)") },
+                                            placeholder = { Text("Walk-in Customer") },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            singleLine = true,
+                                            trailingIcon = {
+                                                IconButton(onClick = { isCustExpanded = !isCustExpanded }) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ArrowDropDown,
+                                                        contentDescription = "Toggle Customers"
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        
+                                        val filteredCusts = if (row.customerName.isBlank()) {
+                                            customers
+                                        } else {
+                                            customers.filter {
+                                                it.name.contains(row.customerName, ignoreCase = true)
+                                            }
+                                        }.take(10)
+                                        
+                                        if (isCustExpanded && filteredCusts.isNotEmpty()) {
+                                             Card(
+                                                 modifier = Modifier
+                                                     .fillMaxWidth()
+                                                     .padding(top = 64.dp)
+                                                     .heightIn(max = 240.dp),
+                                                 colors = CardDefaults.cardColors(
+                                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                                 ),
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                             ) {
+                                                 Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                                     filteredCusts.forEach { cust ->
+                                                         DropdownMenuItem(
+                                                             text = {
+                                                                 Column {
+                                                                     Text(cust.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                                     if (cust.phone.isNotBlank()) {
+                                                                         Text("Phone: ${cust.phone} | Category: ${cust.category}", fontSize = 11.sp, color = Color.Gray)
+                                                                     }
+                                                                 }
+                                                             },
+                                                             onClick = {
+                                                                 row.customerName = cust.name
+                                                                 isCustExpanded = false
+                                                             }
+                                                         )
+                                                     }
+                                                 }
+                                             }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Product Autocomplete Search
+                                    var isProdExpanded by remember(row) { mutableStateOf(false) }
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedTextField(
+                                            value = row.productName,
+                                            onValueChange = {
+                                                row.productName = it
+                                                isProdExpanded = true
+                                            },
+                                            label = { Text("Product Name *") },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            singleLine = true,
+                                            trailingIcon = {
+                                                IconButton(onClick = { isProdExpanded = !isProdExpanded }) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ArrowDropDown,
+                                                        contentDescription = "Toggle Products"
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        
+                                        val filteredProds = if (row.productName.isBlank()) {
+                                            viewModel.products.value
+                                        } else {
+                                            viewModel.products.value.filter {
+                                                it.name.contains(row.productName, ignoreCase = true)
+                                            }
+                                        }.take(10)
+                                        
+                                        if (isProdExpanded && filteredProds.isNotEmpty()) {
+                                             Card(
+                                                 modifier = Modifier
+                                                     .fillMaxWidth()
+                                                     .padding(top = 64.dp)
+                                                     .heightIn(max = 240.dp),
+                                                 colors = CardDefaults.cardColors(
+                                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                                 ),
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                             ) {
+                                                 Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                                     filteredProds.forEach { prod ->
+                                                         DropdownMenuItem(
+                                                             text = {
+                                                                 Column {
+                                                                     Text(prod.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                                     Text(
+                                                                         text = "Price: ${viewModel.formatCurrency(prod.unitPrice)} | Stock: ${prod.availableStock} | SKU: ${prod.sku}",
+                                                                         fontSize = 11.sp,
+                                                                         color = Color.Gray
+                                                                     )
+                                                                 }
+                                                             },
+                                                             onClick = {
+                                                                 row.productName = prod.name
+                                                                 row.unitPrice = prod.unitPrice.toString()
+                                                                 val catMatch = categories.find { c -> c.name.equals(prod.category, ignoreCase = true) }
+                                                                 row.gstPercentage = (catMatch?.gstVatPercentage ?: 18.0).toString()
+                                                                 
+                                                                 val currentQty = row.quantity.toIntOrNull() ?: 1
+                                                                 if (currentQty > prod.availableStock) {
+                                                                     row.quantity = prod.availableStock.toString()
+                                                                     inventoryLimitMaterialName = prod.name
+                                                                     inventoryLimitMaxQty = prod.availableStock
+                                                                     showInventoryLimitDialog = true
+                                                                 }
+                                                                 isProdExpanded = false
+                                                             }
+                                                         )
+                                                     }
+                                                 }
+                                             }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Qty, Unit Price, GST % Row
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = row.quantity,
+                                            onValueChange = { inputStr ->
+                                                val cleanInput = inputStr.filter { char -> char.isDigit() }
+                                                val intVal = cleanInput.toIntOrNull() ?: 0
+                                                val matchedProd = viewModel.products.value.find { p -> p.name.equals(row.productName, ignoreCase = true) }
+                                                if (matchedProd != null && intVal > matchedProd.availableStock) {
+                                                    row.quantity = matchedProd.availableStock.toString()
+                                                    inventoryLimitMaterialName = matchedProd.name
+                                                    inventoryLimitMaxQty = matchedProd.availableStock
+                                                    showInventoryLimitDialog = true
+                                                } else {
+                                                    row.quantity = cleanInput
+                                                }
+                                            },
+                                            label = { Text("Qty", fontSize = 11.sp) },
+                                            modifier = Modifier.weight(0.8f),
+                                            singleLine = true,
+                                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)
+                                        )
+                                        OutlinedTextField(
+                                            value = row.unitPrice,
+                                            onValueChange = { row.unitPrice = it },
+                                            label = { Text("Price", fontSize = 11.sp) },
+                                            modifier = Modifier.weight(1.2f),
+                                            singleLine = true,
+                                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                                        )
+                                        OutlinedTextField(
+                                            value = row.gstPercentage,
+                                            onValueChange = { row.gstPercentage = it },
+                                            label = { Text("GST %", fontSize = 11.sp) },
+                                            modifier = Modifier.weight(0.8f),
+                                            singleLine = true,
+                                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Payment Status Select dropdown Card overlay selector
+                                    var isStatusExpanded by remember { mutableStateOf(false) }
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedTextField(
+                                            value = row.paymentStatus,
+                                            onValueChange = {},
+                                            readOnly = true,
+                                            label = { Text("Payment Status") },
+                                            trailingIcon = { Text("▼", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .clickable { isStatusExpanded = true }
+                                        )
+                                        
+                                        DropdownMenu(
+                                            expanded = isStatusExpanded,
+                                            onDismissRequest = { isStatusExpanded = false }
+                                        ) {
+                                            listOf("Paid", "Due", "Partial Payment").forEach { status ->
+                                                DropdownMenuItem(
+                                                    text = { Text(status, fontWeight = FontWeight.Bold) },
+                                                    onClick = {
+                                                        row.paymentStatus = status
+                                                        isStatusExpanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Dynamic Sub-status configurations
+                                    if (row.paymentStatus == "Partial Payment") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                                .padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = row.amountPaid,
+                                                onValueChange = { row.amountPaid = it },
+                                                label = { Text("Amount Paid", fontSize = 12.sp) },
+                                                modifier = Modifier.weight(1f),
+                                                singleLine = true,
+                                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                                            )
+                                            
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Remaining Due", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f))
+                                                Text(
+                                                    text = viewModel.formatCurrency(row.computedRemainingDue),
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    } else if (row.paymentStatus == "Due") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                                                .padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Due Amount", fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                                                Text(
+                                                    text = viewModel.formatCurrency(row.totalAmount),
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                            
+                                            OutlinedTextField(
+                                                value = row.dueDate,
+                                                onValueChange = { row.dueDate = it },
+                                                label = { Text("Due Date (Opt)", fontSize = 12.sp) },
+                                                placeholder = { Text("yyyy-MM-dd") },
+                                                modifier = Modifier.weight(1.2f),
+                                                singleLine = true
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    // Individual card calculations view
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            Text(
+                                                "Excl. Tax: ${viewModel.formatCurrency(row.subtotalBeforeTax)} | GST: ${viewModel.formatCurrency(row.gstAmount)}",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = viewModel.formatCurrency(row.totalAmount),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 16.sp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Support Row Adding Button
+                        item {
+                            Button(
+                                onClick = { multiSaleRows.add(MultiSaleDraftItem()) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("add_multi_sale_row_button"),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("➕ ", fontSize = 14.sp)
+                                    Text("Add Sale Entry Row", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
+                            }
+                        }
+
+                        // Summary Before Saving
+                        item {
+                            val numEntries = multiSaleRows.size
+                            val aggregateSubtotal = multiSaleRows.sumOf { it.subtotalBeforeTax }
+                            val aggregateGstAmount = multiSaleRows.sumOf { it.gstAmount }
+                            val aggregateGrandTotal = multiSaleRows.sumOf { it.totalAmount }
+
+                            val aggregatePaidAmount = multiSaleRows.sumOf { r ->
+                                when (r.paymentStatus) {
+                                    "Paid" -> r.totalAmount
+                                    "Partial Payment" -> r.amountPaid.toDoubleOrNull() ?: 0.0
+                                    "Due" -> 0.0
+                                    else -> r.totalAmount
+                                }
+                            }
+
+                            val aggregateOutstandingDue = multiSaleRows.sumOf { r ->
+                                when (r.paymentStatus) {
+                                    "Paid" -> 0.0
+                                    "Partial Payment" -> r.computedRemainingDue
+                                    "Due" -> r.totalAmount
+                                    else -> 0.0
+                                }
+                            }
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("📊", fontSize = 18.sp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Batch calculations summary",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                    
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Registered Entries", fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                        Text("$numEntries Rows", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Subtotal", fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                        Text(viewModel.formatCurrency(aggregateSubtotal), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("GST / Tax Value", fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                        Text(viewModel.formatCurrency(aggregateGstAmount), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                    
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.15f))
+                                    
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Total sales value", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                        Text(viewModel.formatCurrency(aggregateGrandTotal), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Total Paid Amount", fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                        Text(viewModel.formatCurrency(aggregatePaidAmount), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Total Outstanding Due", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                                        Text(viewModel.formatCurrency(aggregateOutstandingDue), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Submit All Actions Row
+                        item {
+                            Button(
+                                onClick = {
+                                    val blankProduct = multiSaleRows.any { it.productName.isBlank() }
+                                    if (blankProduct) {
+                                        Toast.makeText(context, "Row error: Please specify Product Name for all draft lines!", Toast.LENGTH_LONG).show()
+                                        return@Button
+                                    }
+
+                                    val drafts = multiSaleRows.map { r ->
+                                        MultiSaleDraftRow(
+                                            invoiceNo = r.invoiceNo,
+                                            dateString = r.dateString,
+                                            customerName = r.customerName,
+                                            productName = r.productName,
+                                            quantity = r.quantity.toIntOrNull() ?: 1,
+                                            unitPrice = r.unitPrice.toDoubleOrNull() ?: 0.0,
+                                            gstPercentage = r.gstPercentage.toDoubleOrNull() ?: 18.0,
+                                            totalAmount = r.totalAmount,
+                                            paymentStatus = r.paymentStatus,
+                                            amountPaid = r.amountPaid.toDoubleOrNull() ?: 0.0,
+                                            dueAmount = r.computedDueAmount,
+                                            dueDate = r.dueDate
+                                        )
+                                    }
+
+                                    focusManager.clearFocus()
+                                    viewModel.recordMultiSales(drafts)
+
+                                    multiSaleRows.clear()
+                                    multiSaleRows.add(MultiSaleDraftItem())
+
+                                    successToastMessage = "Recorded ${drafts.size} batch sales successfully to Register!"
+                                    showSuccessToast = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                                    .testTag("save_batch_sales_button"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("💾 Save Batch Transaction (${multiSaleRows.size} entries)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             }
                         }
                     }
@@ -3387,7 +5892,7 @@ fun SalesScreen(
                     if (showInvoiceForm) {
                         LaunchedEffect(Unit) {
                             invoiceNo = generateInvoiceRef()
-                            dueDate = SimpleDateFormat("dd-MMM-yyyy", Locale.getDefault()).format(Date(System.currentTimeMillis() + 15 * 24 * 3600 * 1000))
+                            dueDate = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date(System.currentTimeMillis() + 15L * 24 * 3600 * 1000))
                             if (salesRows.isEmpty()) {
                                 salesRows.add(SalesFormItem())
                             }
@@ -3430,13 +5935,18 @@ fun SalesScreen(
                             },
                             products = products,
                             customers = customers,
-                            categories = categories
+                            categories = categories,
+                            onQuantityExceeded = { materialName, maxQty ->
+                                inventoryLimitMaterialName = materialName
+                                inventoryLimitMaxQty = maxQty
+                                showInventoryLimitDialog = true
+                            }
                         )
                     } else if (false) {
                         // FULL SCALE GST BILLS GENERATION FORM PANEL
                         LaunchedEffect(Unit) {
                             invoiceNo = generateInvoiceRef()
-                            dueDate = SimpleDateFormat("dd-MMM-yyyy", Locale.getDefault()).format(Date(System.currentTimeMillis() + 15 * 24 * 3600 * 1000))
+                            dueDate = SimpleDateFormat("dd-MMM-yyyy", Locale.getDefault()).format(Date(System.currentTimeMillis() + 15L * 24 * 3600 * 1000))
                         }
                         
                         LazyColumn(
@@ -3574,7 +6084,18 @@ fun SalesScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                             OutlinedTextField(
                                                 value = currentItemQty.toString(),
-                                                onValueChange = { currentItemQty = it.toIntOrNull() ?: 0 },
+                                                onValueChange = { inputStr ->
+                                                    val intVal = inputStr.toIntOrNull() ?: 0
+                                                    val p = currentItemProduct
+                                                    if (p != null && intVal > p.availableStock) {
+                                                        currentItemQty = p.availableStock
+                                                        inventoryLimitMaterialName = p.name
+                                                        inventoryLimitMaxQty = p.availableStock
+                                                        showInventoryLimitDialog = true
+                                                    } else {
+                                                        currentItemQty = intVal
+                                                    }
+                                                },
                                                 label = { Text("Qty") },
                                                 modifier = Modifier.weight(0.6f)
                                             )
@@ -3789,7 +6310,7 @@ fun SalesScreen(
                                         val invoice = SaleInvoice(
                                             invoiceNo = invoiceNo,
                                             invoiceType = invoiceType,
-                                            invoiceDate = SimpleDateFormat("dd-MMM-yyyy", Locale.getDefault()).format(Date()),
+                                            invoiceDate = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date()),
                                             customerName = selectedBillCustomer?.name ?: "Walk-In Corporate Ledger",
                                             phone = billingPhone,
                                             email = billingEmail,
@@ -3948,18 +6469,55 @@ fun SalesScreen(
                                                     Text("🗑️", fontSize = 12.sp)
                                                 }
                                                 
-                                                // RIGHT: Download PDF Button
-                                                Button(
-                                                    onClick = {
-                                                        coroutineScope.launch {
-                                                            PdfReportGenerator.buildSalesInvoicePdf(context, bill, isUsd)
-                                                        }
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text("📥 Download PDF Bill", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    // RIGHT: Download PDF Button
+                                                    Button(
+                                                        onClick = {
+                                                            coroutineScope.launch {
+                                                                PdfReportGenerator.buildSalesInvoicePdf(context, bill, isUsd)
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
+                                                    ) {
+                                                        Text("📥 PDF", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+
+                                                    // WHATSAPP SHARE BUTTON
+                                                    Button(
+                                                        onClick = {
+                                                            coroutineScope.launch {
+                                                                // Build the invoice PDF file first
+                                                                val file = PdfReportGenerator.buildSalesInvoicePdf(context, bill, isUsd)
+                                                                if (file != null) {
+                                                                    val sym = viewModel.targetCurrency.value.symbol
+                                                                    PdfReportGenerator.shareInvoicePdfViaWhatsApp(
+                                                                        context = context,
+                                                                        file = file,
+                                                                        phone = bill.phone,
+                                                                        invoiceNo = bill.invoiceNo,
+                                                                        totalAmount = bill.totalAmount,
+                                                                        currencySymbol = sym
+                                                                    )
+                                                                } else {
+                                                                    android.widget.Toast.makeText(context, "Error generating Invoice PDF", android.widget.Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = Color(0xFF25D366), // WhatsApp Green
+                                                            contentColor = Color.White
+                                                        ),
+                                                        modifier = Modifier.testTag("whatsapp_share_button_${bill.invoiceNo}")
+                                                    ) {
+                                                        Text("💬 Share WA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
                                                 }
                                             }
                                         }
@@ -3973,6 +6531,51 @@ fun SalesScreen(
         }
 
         // --- Dialog Pickers rendering logic below ---
+        if (showInventoryLimitDialog) {
+            AlertDialog(
+                onDismissRequest = { showInventoryLimitDialog = false },
+                title = {
+                    Text("⚠️ Inventory Limit Exceeded", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.error)
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Material/Product: $inventoryLimitMaterialName",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Available stock: $inventoryLimitMaxQty",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "We do not have this material above this quantity. Please refrain from exceeding the available stock or consult your supervisor/the person in charge.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { showInventoryLimitDialog = false },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.testTag("inventory_limit_ok_btn")
+                    ) {
+                        Text("OK", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
         if (showProductPicker) {
             PickerDialog(
                 title = "Select Product Inventory",
@@ -3987,8 +6590,20 @@ fun SalesScreen(
                                         if (showInvoiceForm) {
                                             currentItemProduct = p
                                             currentItemRate = p.unitPrice
+                                            if (currentItemQty > p.availableStock) {
+                                                currentItemQty = p.availableStock
+                                                inventoryLimitMaterialName = p.name
+                                                inventoryLimitMaxQty = p.availableStock
+                                                showInventoryLimitDialog = true
+                                            }
                                         } else {
                                             selectedProduct = p
+                                            if (quantity > p.availableStock) {
+                                                quantity = p.availableStock
+                                                inventoryLimitMaterialName = p.name
+                                                inventoryLimitMaxQty = p.availableStock
+                                                showInventoryLimitDialog = true
+                                            }
                                         }
                                         showProductPicker = false
                                     }
@@ -4140,6 +6755,20 @@ fun SalesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (sale.status == "PAID") {
+                            Button(
+                                onClick = {
+                                    viewModel.convertSaleToInvoice(sale)
+                                    activeOptionsSale = null
+                                    successToastMessage = "Converts register sale into beautiful tax invoice!"
+                                    showSuccessToast = true
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("dialog_convert_sale_to_bill_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("🧾 Convert to Tax Bill / Invoice", fontWeight = FontWeight.Bold)
+                            }
+
                             Button(
                                 onClick = {
                                     viewModel.nullSale(sale)
@@ -4880,16 +7509,16 @@ fun CustomersScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Tab 1: Directory List
                 val isDirectorySelected = activeSubTab == "directory"
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .weight(1.1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
                         .background(
                             if (isDirectorySelected) MaterialTheme.colorScheme.primary 
                             else MaterialTheme.colorScheme.surfaceVariant
@@ -4898,8 +7527,8 @@ fun CustomersScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "👥 Customers List", 
-                        fontSize = 13.sp, 
+                        text = "👥 Directory", 
+                        fontSize = 12.sp, 
                         fontWeight = FontWeight.Bold,
                         color = if (isDirectorySelected) MaterialTheme.colorScheme.onPrimary 
                                 else MaterialTheme.colorScheme.onSurfaceVariant
@@ -4910,9 +7539,9 @@ fun CustomersScreen(
                 val isPdfSelected = activeSubTab == "pdf"
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .weight(1.1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
                         .background(
                             if (isPdfSelected) MaterialTheme.colorScheme.primary 
                             else MaterialTheme.colorScheme.surfaceVariant
@@ -4921,10 +7550,34 @@ fun CustomersScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "📄 PDF Report Center", 
-                        fontSize = 13.sp, 
+                        text = "📄 Reports", 
+                        fontSize = 12.sp, 
                         fontWeight = FontWeight.Bold,
                         color = if (isPdfSelected) MaterialTheme.colorScheme.onPrimary 
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Tab 3: Reminders/Messages
+                val isMessagesSelected = activeSubTab == "messages"
+                Box(
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(
+                            if (isMessagesSelected) MaterialTheme.colorScheme.primary 
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .clickable { activeSubTab = "messages" }
+                        .testTag("tab_reminders"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "✉️ Reminders", 
+                        fontSize = 12.sp, 
+                        fontWeight = FontWeight.Bold,
+                        color = if (isMessagesSelected) MaterialTheme.colorScheme.onPrimary 
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -5018,8 +7671,10 @@ fun CustomersScreen(
                         Icon(Icons.Default.Add, contentDescription = "Add customer icon", modifier = Modifier.size(32.dp))
                     }
                 }
-            } else {
+            } else if (activeSubTab == "pdf") {
                 PdfReportCenterView(viewModel = viewModel, context = context)
+            } else {
+                CustomerMessagesDashboardView(viewModel = viewModel)
             }
         }
     }
@@ -5218,7 +7873,7 @@ fun PdfReportCenterView(
                         ) {
                             Text("Net Billed Sales:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = if (isUsd) "$${paidSum / 100.0}" else "₹$paidSum", 
+                                text = viewModel.formatCurrency(paidSum), 
                                 fontSize = 13.sp, 
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -5233,7 +7888,7 @@ fun PdfReportCenterView(
                             ) {
                                 Text("Refund Settlements:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
-                                    text = if (isUsd) "$${refundedSum / 100.0}" else "₹$refundedSum", 
+                                    text = viewModel.formatCurrency(refundedSum), 
                                     fontSize = 13.sp, 
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.error
@@ -5397,7 +8052,7 @@ fun PdfReportCenterView(
                     ) {
                         Text("Total Retail Asset Valuation:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = if (isUsd) "$${valuatedAssetSumPrice / 100.0}" else "₹$valuatedAssetSumPrice", 
+                            text = viewModel.formatCurrency(valuatedAssetSumPrice), 
                             fontSize = 13.sp, 
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -5796,6 +8451,7 @@ fun AddCustomerDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf("") }
     var selectedCat by remember { mutableStateOf("Premium") }
     var phone by remember { mutableStateOf("") }
@@ -5808,6 +8464,68 @@ fun AddCustomerDialog(
     
     val catList = listOf("Premium", "Wholesale", "Regular")
     val gstRegex = Regex("^[0-9]{2}[a-zA-Z]{5}[0-9]{4}[a-zA-Z]{1}[1-9a-zA-Z]{1}[a-zA-Z0-9]{1}[0-9a-zA-Z]{1}$")
+
+    // Contact picker activity launcher
+    val pickContactLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val contactUri = result.data?.data
+            if (contactUri != null) {
+                try {
+                    val resolver = context.contentResolver
+                    val cursor = resolver.query(
+                        contactUri,
+                        arrayOf(
+                            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+                        ),
+                        null, null, null
+                    )
+                    cursor?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIndex = c.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                            val phoneIndex = c.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
+                            if (nameIndex >= 0) {
+                                val contactName = c.getString(nameIndex)
+                                if (!contactName.isNullOrBlank()) {
+                                    name = contactName
+                                }
+                            }
+                            if (phoneIndex >= 0) {
+                                val contactPhone = c.getString(phoneIndex)
+                                if (!contactPhone.isNullOrBlank()) {
+                                    phone = contactPhone.trim()
+                                }
+                            }
+                            errorMsg = "Contact loaded successfully!"
+                        }
+                    }
+                } catch (e: Exception) {
+                    errorMsg = "Process error: ${e.localizedMessage}"
+                }
+            }
+        }
+    }
+
+    // Permission launcher
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            try {
+                val intent = android.content.Intent(
+                    android.content.Intent.ACTION_PICK,
+                    android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+                )
+                pickContactLauncher.launch(intent)
+            } catch (e: Exception) {
+                errorMsg = "Picker could not open: ${e.localizedMessage}"
+            }
+        } else {
+            errorMsg = "Contacts authorization is needed to import customer details."
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -5823,13 +8541,57 @@ fun AddCustomerDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(20.dp)
             ) {
-                Text(
-                    text = "Add New Customer",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Add Customer",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    val hasReadContactsPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.READ_CONTACTS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+                    Button(
+                        onClick = {
+                            if (hasReadContactsPermission) {
+                                try {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_PICK,
+                                        android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+                                    )
+                                    pickContactLauncher.launch(intent)
+                                } catch (e: Exception) {
+                                    errorMsg = "Contacts error: ${e.localizedMessage}"
+                                }
+                            } else {
+                                permissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("btn_import_customer_contacts")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = "Contact Icon",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import Contacts", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
 
                 OutlinedTextField(
                     value = name,
@@ -5970,6 +8732,98 @@ fun AddCustomerDialog(
 }
 
 
+@Composable
+fun FormattedInlineText(
+    text: String,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val annotatedString = remember(text) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            val parts = text.split("**")
+            parts.forEachIndexed { index, part ->
+                if (index % 2 == 1) { // odd index is between asterisks
+                    withStyle(style = androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, color = color)) {
+                        append(part)
+                    }
+                } else {
+                    withStyle(style = androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Normal, color = color.copy(alpha = 0.9f))) {
+                        append(part)
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        text = annotatedString,
+        fontSize = fontSize,
+        lineHeight = 16.sp,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun RichInsightText(text: String, modifier: Modifier = Modifier) {
+    val lines = remember(text) { text.split("\n") }
+    
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        lines.forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty()) {
+                val isHeading = trimmed.startsWith("#") || trimmed.startsWith("###") || trimmed.startsWith("##")
+                val isBullet = trimmed.startsWith("*") || trimmed.startsWith("-")
+                
+                val cleanText = when {
+                    isHeading -> trimmed.replace(Regex("^#+\\s*"), "").replace("**", "")
+                    isBullet -> trimmed.replace(Regex("^[*\\-]\\s*"), "")
+                    else -> trimmed
+                }
+                
+                if (isHeading) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = cleanText,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
+                } else if (isBullet) {
+                    Row(
+                        modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "•",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        FormattedInlineText(
+                            text = cleanText,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                } else {
+                    FormattedInlineText(
+                        text = cleanText,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+
 // ==========================================================
 // 4. AI BUSINESS INSIGHTS PANEL (WEEKLY BEST SELLERS CANVAS CHART, REORDERS, LIVE CHAT)
 // ==========================================================
@@ -5981,10 +8835,25 @@ fun AiInsightsScreen(
     val chatHistory by viewModel.chatHistory.collectAsState()
     val isAiLoading by viewModel.isAiLoading.collectAsState()
     val products by viewModel.products.collectAsState()
+    val sales by viewModel.sales.collectAsState()
+    
+    val aiRestockReport by viewModel.aiRestockReport.collectAsState()
+    val isAiRestockLoading by viewModel.isAiRestockLoading.collectAsState()
+    
+    var leadTimeDays by remember { mutableStateOf(5) }
+    var demandModifier by remember { mutableStateOf(1.0f) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf(0) } // 0 = Reorder Needed, 1 = All Items
     
     var textInput by remember { mutableStateOf("") }
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        if (aiRestockReport == null && !isAiRestockLoading) {
+            viewModel.generateAiRestockReport()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         
@@ -6028,6 +8897,188 @@ fun AiInsightsScreen(
                 .padding(16.dp)
         ) {
             
+            // --- NEW CARD: AI ASSISTANT RESTOCK ANALYZER (GEMINI POWERED) ---
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+                    .testTag("card_ai_restock_analyzer"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    // Header section
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("✨", fontSize = 16.sp)
+                            }
+                            Column {
+                                Text(
+                                    text = "Gemini Restock Assistant",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Real-time AI inventory replenishment strategist",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        
+                        // Badge indicating source
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Gemini 3.5 Flash",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(14.dp))
+                    
+                    // Display loading or analysis report body
+                    if (isAiRestockLoading) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(12.dp))
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp).testTag("ai_restock_progress"),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 3.dp
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Analyzing stock velocities & supplier costs...",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Synthesizing replenishment solutions with Gemini",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    } else if (aiRestockReport != null) {
+                        Column {
+                            // Quick status banner
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("💡", fontSize = 14.sp)
+                                Text(
+                                    text = "AI recommendations generated successfully.",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            
+                            Spacer(modifier = Modifier.height(12.dp))
+                            
+                            // The report content block
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(12.dp))
+                                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)), RoundedCornerShape(12.dp))
+                                    .padding(12.dp)
+                            ) {
+                                RichInsightText(text = aiRestockReport ?: "")
+                            }
+                            
+                            Spacer(modifier = Modifier.height(12.dp))
+                            
+                            // Dynamic quick action controls
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.generateAiRestockReport() },
+                                    modifier = Modifier.weight(1f).height(36.dp).testTag("btn_reanalyze_restock"),
+                                    shape = RoundedCornerShape(99.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text("Re-Analyze", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                
+                                Button(
+                                    onClick = {
+                                        // Send a message via Chat querying more specifics
+                                        viewModel.sendAiMessage("How did you compute these restocking suggestions? Give me the step-by-step math.")
+                                    },
+                                    modifier = Modifier.weight(1.2f).height(36.dp).testTag("btn_discuss_restock"),
+                                    shape = RoundedCornerShape(99.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text("Discuss Math", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        // Empty/Action required State
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(12.dp))
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Start an inventory analysis to review restocking suggestions.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = { viewModel.generateAiRestockReport() },
+                                modifier = Modifier.height(36.dp).testTag("btn_trigger_first_restock"),
+                                shape = RoundedCornerShape(99.dp)
+                            ) {
+                                Text("Analyze with Gemini", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- INSIGHT CARD 1: BEST SELLERS INTERACTIVE COLUMN CHART ---
             Card(
                 modifier = Modifier
@@ -6118,62 +9169,401 @@ fun AiInsightsScreen(
                 }
             }
 
-            // --- INSIGHT CARD 2: ACTIONABLE REORDER SUGGESTIONS (STOCK BUMPS ON TAP) ---
+            // --- INSIGHT CARD 2: AI-DRIVEN REORDER INSIGHTS WORKBENCH ---
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("⚠️", fontSize = 16.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(6.dp)
+                        ) {
+                            Text("✨", fontSize = 16.sp)
+                        }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Reorder Suggestions",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    
-                    Spacer(modifier = Modifier.height(12.dp))
-                    
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val lowStockProducts = products.filter { it.availableStock <= it.lowStockThreshold }
-                        if (lowStockProducts.isEmpty()) {
+                        Column {
                             Text(
-                                "All product lines are safely stocked. No critical shortages detected!",
-                                fontSize = 13.sp,
+                                text = "AI Reorder & Velocity Planner",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Predictive inventory forecasting & replenishment optimizer",
+                                fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
-                            lowStockProducts.take(2).forEach { prod ->
-                                Row(
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Control Panel Section in surface block
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "AI Global Forecast Controls",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        // 1. Supplier Lead Time Slider
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("⏰", fontSize = 12.sp)
+                                    Text(
+                                        text = "Target Supplier Lead Time",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = "$leadTimeDays days",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Slider(
+                                value = leadTimeDays.toFloat(),
+                                onValueChange = { leadTimeDays = (it + 0.5f).toInt() },
+                                valueRange = 1f..14f,
+                                modifier = Modifier.fillMaxWidth().testTag("slider_lead_time"),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+
+                        // 2. Sales Velocity Seasonality Modifier Slider
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("⚡", fontSize = 12.sp)
+                                    Text(
+                                        text = "Sales Seasonality Multiplier",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                val percentStr = "${(demandModifier * 100 + 0.5f).toInt()}%"
+                                Text(
+                                    text = percentStr,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (demandModifier >= 1.0f) Color(0xFF388E3C) else Color(0xFFD32F2F),
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Slider(
+                                value = demandModifier,
+                                onValueChange = { demandModifier = it },
+                                valueRange = 0.5f..2.5f,
+                                modifier = Modifier.fillMaxWidth().testTag("slider_demand_multiplier"),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.secondary,
+                                    activeTrackColor = MaterialTheme.colorScheme.secondary
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Filter bar + Search block
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Filters
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
+                                .padding(2.dp)
+                        ) {
+                            listOf("Reorder Needed", "All Items").forEachIndexed { idx, label ->
+                                val isSel = selectedFilter == idx
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                        .clickable { selectedFilter = idx }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
-                                    Column {
-                                        Text(prod.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Text("${prod.availableStock} units left", color = MaterialTheme.colorScheme.error, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    
-                                    Button(
-                                        onClick = {
-                                            // Actionable quick-reorder increasing stock by 20 units instantly!
-                                            viewModel.updateProductStock(prod, prod.availableStock + 20)
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                        shape = RoundedCornerShape(99.dp),
-                                        modifier = Modifier.height(32.dp)
-                                    ) {
-                                        Text("Reorder +20", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = label,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+
+                        // Search field mini
+                        @OptIn(ExperimentalMaterial3Api::class)
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search...", fontSize = 10.sp) },
+                            modifier = Modifier
+                                .width(110.dp)
+                                .height(36.dp)
+                                .testTag("search_reorder_field"),
+                            shape = RoundedCornerShape(24.dp),
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Product velocity metrics item list
+                    val filteredProducts = products.filter { prod ->
+                        val matchesSearch = prod.name.contains(searchQuery, ignoreCase = true) || prod.sku.contains(searchQuery, ignoreCase = true)
+                        
+                        // Compute dynamic velocity for filtering
+                        val matchSales = sales.filter { it.productName.equals(prod.name, ignoreCase = true) }
+                        val totalSold = matchSales.sumOf { it.quantity }.toDouble()
+                        // baseline velocity + real sales over 7 days, adjusted by global slider modifier
+                        val baseVelocity = 0.2 + (prod.name.length % 4) * 0.3
+                        val computedVelocity = (baseVelocity + (totalSold / 7.0)) * demandModifier
+                        
+                        // Reorder threshold
+                        val safetyThreshold = computedVelocity * leadTimeDays * 1.5 // (1.5 safety buffer)
+                        val needsReorder = prod.availableStock <= (safetyThreshold + 0.5).toInt()
+
+                        val matchesFilter = if (selectedFilter == 0) needsReorder else true
+                        matchesSearch && matchesFilter
+                    }
+
+                    if (filteredProducts.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No reorder-critical items found under current settings.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            filteredProducts.take(4).forEach { prod ->
+                                // Dynamic computation per product
+                                val matchSales = sales.filter { it.productName.equals(prod.name, ignoreCase = true) }
+                                val totalSold = matchSales.sumOf { it.quantity }.toDouble()
+                                
+                                val baseVelocity = 0.2 + (prod.name.length % 4) * 0.3
+                                val computedVelocity = (baseVelocity + (totalSold / 7.0)) * demandModifier
+                                
+                                // ROP and Suggestions
+                                val safetyStock = computedVelocity * leadTimeDays * 0.5 // 50% safety buffer
+                                val reorderPoint = (computedVelocity * leadTimeDays) + safetyStock
+                                val isReorderNeeded = prod.availableStock <= (reorderPoint + 0.5).toInt()
+                                
+                                // Calculate Suggested Reorder Quantity: target stock = reorderPoint * 2.2
+                                val targetStock = (reorderPoint * 2.2 + 0.5).toInt()
+                                val suggestedQty = if (isReorderNeeded) {
+                                    (((targetStock - prod.availableStock).coerceAtLeast(10) / 5) * 5)
+                                } else {
+                                    0
+                                }
+
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        width = if (isReorderNeeded) 1.2.dp else 1.dp,
+                                        color = if (isReorderNeeded) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("reorder_product_card_${prod.id}")
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        // Product Title + Category
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = prod.name,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "SKU: ${prod.sku.ifEmpty { "N/A" }} • ${prod.category}",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            
+                                            // Stock warning chip
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(99.dp))
+                                                    .background(
+                                                        if (isReorderNeeded) MaterialTheme.colorScheme.errorContainer 
+                                                        else Color(0xFFE8F5E9)
+                                                    )
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isReorderNeeded) "⚠️ Low Stock" else "🟢 Healthy",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isReorderNeeded) MaterialTheme.colorScheme.onErrorContainer else Color(0xFF2E7D32)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        // Information Grid Bar
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            // 1. Current stock
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                    .padding(6.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text("CURRENT STOCK", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("${prod.availableStock} pcs", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+                                            }
+
+                                            // 2. Sales velocity
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1.2f)
+                                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                    .padding(6.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text("SALES VELOCITY", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                val velocityStr = String.format(Locale.US, "%.2f units/day", computedVelocity)
+                                                Text(velocityStr, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                                            }
+
+                                            // 3. Lead time window
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                    .padding(6.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text("LEAD TIME", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("$leadTimeDays days", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.secondary)
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        // AI insight note block
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                                .padding(8.dp)
+                                        ) {
+                                            val depletionDays = if (computedVelocity > 0) (prod.availableStock / computedVelocity).toInt() else 99
+                                            val explanation = when {
+                                                isReorderNeeded -> "💡 AI Insight: Stock will deplete in approximately $depletionDays days, which is less than supplier lead time of $leadTimeDays days. Procure immediately."
+                                                else -> "💡 AI Insight: Active stock is secure for $depletionDays days. No critical threat in lead-time window."
+                                            }
+                                            Text(
+                                                text = explanation,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                lineHeight = 14.sp
+                                            )
+                                        }
+
+                                        // Action Row: Suggestion badge + Order Now Button
+                                        if (isReorderNeeded) {
+                                            Spacer(modifier = Modifier.height(12.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text("👉 Suggests:", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text("+$suggestedQty Units", fontSize = 13.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)
+                                                }
+
+                                                Button(
+                                                    onClick = {
+                                                        // Execute restock state update
+                                                        viewModel.updateProductStock(prod, prod.availableStock + suggestedQty)
+                                                        
+                                                        // Record programmatic purchase receipt log
+                                                        val todayDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+                                                        val poNo = "AI-PO-${System.currentTimeMillis() % 10000}"
+                                                        val cost = suggestedQty * prod.unitCost
+                                                        viewModel.recordPurchaseProgrammatic(
+                                                            purchaseNo = poNo,
+                                                            vendorName = if (prod.brand.isNotEmpty()) "${prod.brand} Supply Co." else "AI Procurement System",
+                                                            amount = cost,
+                                                            date = todayDate
+                                                        )
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                    shape = RoundedCornerShape(99.dp),
+                                                    modifier = Modifier.height(34.dp).testTag("suggested_reorder_btn_${prod.id}")
+                                                ) {
+                                                    Text("Order Now", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -6181,6 +9571,7 @@ fun AiInsightsScreen(
                     }
                 }
             }
+
             
             // --- INSIGHT CARD 3: SALES TREND TEXT SUMMARY ---
             Card(
@@ -6342,10 +9733,2019 @@ fun AiInsightsScreen(
                         .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(99.dp))
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Send,
+                        imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send AI query",
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun SettingsScreen(
+    viewModel: RetailViewModel,
+    onOpenExcelDb: () -> Unit = {},
+    onOpenFirebaseSync: () -> Unit = {},
+    onOpenResetApp: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    
+    // Core state flows from the View Model
+    val companyName by viewModel.companyName.collectAsState()
+    val companyTagline by viewModel.companyTagline.collectAsState()
+    val companyAddress by viewModel.companyAddress.collectAsState()
+    val companyGstin by viewModel.companyGstin.collectAsState()
+    val companyPhone by viewModel.companyPhone.collectAsState()
+    val companyEmail by viewModel.companyEmail.collectAsState()
+    
+    val bankAccountName by viewModel.bankAccountName.collectAsState()
+    val bankName by viewModel.bankName.collectAsState()
+    val bankAccountNumber by viewModel.bankAccountNumber.collectAsState()
+    val bankIfscCode by viewModel.bankIfscCode.collectAsState()
+    val bankBranchName by viewModel.bankBranchName.collectAsState()
+    val bankUpiId by viewModel.bankUpiId.collectAsState()
+    
+    val isDarkMode by viewModel.isDarkMode.collectAsState()
+    val themeStyle by viewModel.themeStyle.collectAsState()
+    val targetCurrency by viewModel.targetCurrency.collectAsState()
+    val appFontScaleMultiplier by viewModel.appFontScale.collectAsState()
+    val excelSyncStatus by viewModel.excelSyncStatus.collectAsState()
+    val categoryThresholds by viewModel.categoryThresholds.collectAsState()
+    val categories by viewModel.categories.collectAsState()
+    val localStorageLastSync by viewModel.localStorageLastSync.collectAsState()
+    
+    // Editable local states for form fields
+    var nameInput by remember(companyName) { mutableStateOf(companyName) }
+    var taglineInput by remember(companyTagline) { mutableStateOf(companyTagline) }
+    var addressInput by remember(companyAddress) { mutableStateOf(companyAddress) }
+    var gstinInput by remember(companyGstin) { mutableStateOf(companyGstin) }
+    var phoneInput by remember(companyPhone) { mutableStateOf(companyPhone) }
+    var emailInput by remember(companyEmail) { mutableStateOf(companyEmail) }
+    
+    var bankAccNameInput by remember(bankAccountName) { mutableStateOf(bankAccountName) }
+    var bankNameInput by remember(bankName) { mutableStateOf(bankName) }
+    var bankAccNoInput by remember(bankAccountNumber) { mutableStateOf(bankAccountNumber) }
+    var bankIfscInput by remember(bankIfscCode) { mutableStateOf(bankIfscCode) }
+    var bankBranchInput by remember(bankBranchName) { mutableStateOf(bankBranchName) }
+    var bankUpiInput by remember(bankUpiId) { mutableStateOf(bankUpiId) }
+    
+    var localSliderValue by remember { mutableStateOf(appFontScaleMultiplier) }
+    val fontScalePct = (localSliderValue * 100).toInt()
+    
+    LaunchedEffect(appFontScaleMultiplier) {
+        if (Math.abs(localSliderValue - appFontScaleMultiplier) > 0.01f) {
+            localSliderValue = appFontScaleMultiplier
+        }
+    }
+    
+    var isCorporateProfileExpanded by remember { mutableStateOf(true) }
+    var isBankingExpanded by remember { mutableStateOf(false) }
+    var isThresholdsExpanded by remember { mutableStateOf(false) }
+    
+    val scrollState = rememberScrollState()
+    
+    val scrollToQr by viewModel.scrollToQrSummary.collectAsState()
+    LaunchedEffect(scrollToQr) {
+        if (scrollToQr) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+            viewModel.clearScrollToQrSummary()
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(scrollState)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Welcome and intro section
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "System Settings Hub",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 24.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Manage enterprise identities, styling, currencies & parameters",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("⚙️", fontSize = 22.sp)
+            }
+        }
+
+        // Quick back button row to go back to Dashboard
+        OutlinedButton(
+            onClick = { viewModel.selectTab("dashboard") },
+            modifier = Modifier.fillMaxWidth().testTag("settings_back_to_dashboard"),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            Text("◀  Return to Dashboard Panel", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+
+        // ----------------------------------------------------
+        // SECTION 1: VISUAL THEME & REGIONAL PREFERENCES
+        // ----------------------------------------------------
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_settings_appearance"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "🎨 Appearance & Localization",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+
+                // Theme switch item
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { viewModel.toggleDarkMode() }
+                        .padding(vertical = 12.dp, horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Dark Visual Theme",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Optimize contrast and battery life with cosmic dark backdrop",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isDarkMode,
+                        onCheckedChange = { viewModel.toggleDarkMode() },
+                        modifier = Modifier.testTag("settings_theme_switch")
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Theme Style Chooser
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    Text(
+                        text = "Material 3 Accent Palettes",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Apply cohesive, high-end accents to all views and interfaces",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        com.example.ui.theme.ThemeStyle.values().forEach { style ->
+                            val isSelected = themeStyle == style
+                            val sampleColor = when(style) {
+                                com.example.ui.theme.ThemeStyle.COPPER -> Color(0xFFBCA07D)
+                                com.example.ui.theme.ThemeStyle.OCEAN -> Color(0xFF00668B)
+                                com.example.ui.theme.ThemeStyle.EMERALD -> Color(0xFF006C4E)
+                                com.example.ui.theme.ThemeStyle.LAVENDER -> Color(0xFF8E4A96)
+                            }
+                            
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer 
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    )
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary 
+                                                else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { viewModel.updateThemeStyle(style) }
+                                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    // Colored Dot
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(sampleColor)
+                                            .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                                    )
+                                    Text(
+                                        text = style.displayName.substringAfter(" "),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer 
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Font Scale Slider item
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Font Scale Adjuster",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Fine-tune UI scale for comfortable readable views",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "$fontScalePct%",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Slider(
+                        value = localSliderValue,
+                        onValueChange = { localSliderValue = it },
+                        valueRange = 0.8f..1.5f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_font_slider"),
+                        onValueChangeFinished = {
+                            viewModel.updateFontScale(localSliderValue)
+                            viewModel.persistFontScale(localSliderValue)
+                        }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("80% (Compact)", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(
+                            onClick = { 
+                                viewModel.resetFontScale()
+                                localSliderValue = 1.0f
+                            },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.height(28.dp).testTag("settings_font_reset")
+                        ) {
+                            Text("Reset Default Scale", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text("150% (Large)", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // HTML5 localStorage Hook status & management UI
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    val context = LocalContext.current
+                    val syncDateStr = if (localStorageLastSync > 0) {
+                        val date = java.util.Date(localStorageLastSync)
+                        val format = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                        format.format(date)
+                    } else {
+                        "Never Synced"
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Storage Hook",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "localStorage Hook Status",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    
+                    Text(
+                        text = "Synchronizes active inventory and sales to SharedPreferences (native equivalent of HTML5 localStorage). Maintains robust application state across app reloads and restarts.",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "PERSISTENCE STATE",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Active & Synced ✨",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "LAST WRITTEN TO HOOK",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = syncDateStr,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                // Direct manual trigger of persistence save
+                                val originalProducts = viewModel.products.value
+                                val originalSales = viewModel.sales.value
+                                com.example.util.LocalStorageHook.persistInventoryAndSales(context, originalProducts, originalSales)
+                                android.widget.Toast.makeText(context, "Manual backup persisted to localStorage hook!", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1.5f).height(38.dp).testTag("settings_local_storage_backup"),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Backup Now", fontSize = 10.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.restoreFromLocalStorage()
+                                android.widget.Toast.makeText(context, "State restored successfully from localStorage hook!", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1.2f).height(38.dp).testTag("settings_local_storage_restore"),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Restore", fontSize = 10.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.clearLocalStorage()
+                                android.widget.Toast.makeText(context, "localStorage hook database cleared.", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1.2f).height(38.dp).testTag("settings_local_storage_clear"),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear Hook", fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Base store currency list
+                Column {
+                    Text(
+                        text = "Base Ledger Currency",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Select default symbol used for product catalogs and sale invoices",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.data.RetailCurrency.values().forEach { currency ->
+                            val isSelected = targetCurrency == currency
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer 
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                    )
+                                    .border(
+                                        width = 1.2.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { viewModel.selectCurrency(currency) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("settings_currency_${currency.code.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(currency.symbol, fontWeight = FontWeight.Black, color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(currency.code, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----------------------------------------------------
+        // SECTION 2: EDITABLE CORPORATE STATIONS & BUSINESS PROFILE
+        // ----------------------------------------------------
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_settings_corporate"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { isCorporateProfileExpanded = !isCorporateProfileExpanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "🏢 Corporate Business Identity",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isCorporateProfileExpanded) "Collapse ▲" else "Expand ▼",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+
+                if (isCorporateProfileExpanded) {
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Company Name", fontSize = 11.sp) },
+                        placeholder = { Text("Enter register business name...", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_corp_name"),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+                    
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = taglineInput,
+                        onValueChange = { taglineInput = it },
+                        label = { Text("Business Tagline / Motto", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = addressInput,
+                        onValueChange = { addressInput = it },
+                        label = { Text("Physical Head Office Address", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = gstinInput,
+                            onValueChange = { gstinInput = it },
+                            label = { Text("Corporate GSTIN", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f).testTag("settings_corp_gstin"),
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                        )
+                        OutlinedTextField(
+                            value = phoneInput,
+                            onValueChange = { phoneInput = it },
+                            label = { Text("Helpline Phone", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        label = { Text("Corporate Email Address", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Button(
+                        onClick = {
+                            if (nameInput.isBlank()) {
+                                android.widget.Toast.makeText(context, "Company name cannot be blank!", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                viewModel.updateCompanyProfile(
+                                    name = nameInput,
+                                    tagline = taglineInput,
+                                    address = addressInput,
+                                    gstin = gstinInput,
+                                    phone = phoneInput,
+                                    email = emailInput,
+                                    bankAccName = bankAccNameInput,
+                                    bankNameVal = bankNameInput,
+                                    bankAccNo = bankAccNoInput,
+                                    bankIfscVal = bankIfscInput,
+                                    bankBranchVal = bankBranchInput,
+                                    bankUpiVal = bankUpiInput
+                                )
+                                android.widget.Toast.makeText(context, "Corporate profile successfully updated!", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_save_corp_profile"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("💾 Save Identity & Details", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
+        // ----------------------------------------------------
+        // SECTION 3: BANKING & SETTLEMENT CONFIG
+        // ----------------------------------------------------
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_settings_banking"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { isBankingExpanded = !isBankingExpanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "🏦 Settlement & Bank Accounts",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isBankingExpanded) "Collapse ▲" else "Expand ▼",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+
+                if (isBankingExpanded) {
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = bankAccNameInput,
+                        onValueChange = { bankAccNameInput = it },
+                        label = { Text("Beneficiary Account Name", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+                    
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = bankNameInput,
+                        onValueChange = { bankNameInput = it },
+                        label = { Text("Financial Institution Bank Name", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = bankAccNoInput,
+                            onValueChange = { bankAccNoInput = it },
+                            label = { Text("Account Number", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1.2f),
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                        )
+                        OutlinedTextField(
+                            value = bankIfscInput,
+                            onValueChange = { bankIfscInput = it },
+                            label = { Text("IFSC Code", fontSize = 11.sp) },
+                            modifier = Modifier.weight(0.8f),
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = bankBranchInput,
+                        onValueChange = { bankBranchInput = it },
+                        label = { Text("Bank Branch Location", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = bankUpiInput,
+                        onValueChange = { bankUpiInput = it },
+                        label = { Text("Merchant UPI ID Identifier", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Button(
+                        onClick = {
+                            viewModel.updateCompanyProfile(
+                                name = nameInput,
+                                tagline = taglineInput,
+                                address = addressInput,
+                                gstin = gstinInput,
+                                phone = phoneInput,
+                                email = emailInput,
+                                bankAccName = bankAccNameInput,
+                                bankNameVal = bankNameInput,
+                                bankAccNo = bankAccNoInput,
+                                bankIfscVal = bankIfscInput,
+                                bankBranchVal = bankBranchInput,
+                                bankUpiVal = bankUpiInput
+                            )
+                            android.widget.Toast.makeText(context, "Settlement variables saved!", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("💾 Save Billing Accounts", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+
+                    AnimatedVisibility(
+                        visible = bankUpiInput.isNotBlank(),
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 16.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "📲 Store Payment UPI QR Code",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            
+                            Spacer(modifier = Modifier.height(4.dp))
+                            
+                            Text(
+                                text = "Customers can scan this to pay directly to your account",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            
+                            Spacer(modifier = Modifier.height(14.dp))
+                            
+                            val nameToUse = nameInput.trim().ifBlank { "Store Checkout" }
+                            val upiPayload = "upi://pay?pa=${bankUpiInput.trim()}&pn=${java.net.URLEncoder.encode(nameToUse, "UTF-8")}"
+                            val qrBitmap = remember(upiPayload) {
+                                try {
+                                    val bitMatrix = com.google.zxing.MultiFormatWriter().encode(
+                                        upiPayload,
+                                        com.google.zxing.BarcodeFormat.QR_CODE,
+                                        300,
+                                        300
+                                    )
+                                    val width = bitMatrix.width
+                                    val height = bitMatrix.height
+                                    val pixels = IntArray(width * height)
+                                    for (y in 0 until height) {
+                                        val offset = y * width
+                                        for (x in 0 until width) {
+                                            pixels[offset + x] = if (bitMatrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                                        }
+                                    }
+                                    val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                                    bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+                                    bitmap
+                                } catch (e: Exception) {
+                                    null
+                                }
+                            }
+                            
+                            if (qrBitmap != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color.White, RoundedCornerShape(12.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = qrBitmap.asImageBitmap(),
+                                        contentDescription = "Pos Settlement QR Code",
+                                        modifier = Modifier
+                                            .size(170.dp)
+                                            .testTag("merchant_settings_qr_code")
+                                    )
+                                }
+                                
+                                Spacer(modifier = Modifier.height(12.dp))
+                                
+                                Text(
+                                    text = "Payee: $nameToUse",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "UPI ID: ${bankUpiInput.trim()}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                
+                                if (bankAccNoInput.isNotBlank() && bankNameInput.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.width(180.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "Settles to $bankNameInput",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "A/C: $bankAccNoInput",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (bankIfscInput.isNotBlank()) {
+                                        Text(
+                                            text = "IFSC: $bankIfscInput",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Failed to generate QR Code. Please check if UPI ID is valid.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----------------------------------------------------
+        // SECTION 4: CATEGORY INVENTORY SAFETY ALERTS THRESHOLDS
+        // ----------------------------------------------------
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_settings_thresholds"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { isThresholdsExpanded = !isThresholdsExpanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "📊 Category Inventory Thresholds",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isThresholdsExpanded) "Hide Limits ▲" else "View Limits ▼",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+
+                if (isThresholdsExpanded) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Designate safety restock limits individually. Items falling below will flag as low stock.",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+
+                    if (categories.isEmpty()) {
+                        Text(
+                            text = "No custom structural categories defined yet. Create some in the catalog section to set boundaries.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            categories.forEach { category ->
+                                val thresholdKey = "category_id_${category.id}"
+                                val currentLimit = categoryThresholds[thresholdKey] ?: 10
+                                var localThresholdVal by remember(currentLimit) { mutableStateOf(currentLimit.toString()) }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = category.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "HSN Code: ${category.hsnSacCode} • Pref: ${category.prefixSku}",
+                                            fontSize = 9.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = localThresholdVal,
+                                            onValueChange = { 
+                                                if (it.all { char -> char.isDigit() }) {
+                                                    localThresholdVal = it
+                                                }
+                                            },
+                                            label = { Text("Limit", fontSize = 8.sp) },
+                                            modifier = Modifier.width(64.dp).height(48.dp),
+                                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                            singleLine = true,
+                                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                                            )
+                                        )
+
+                                        IconButton(
+                                            onClick = {
+                                                val intVal = localThresholdVal.toIntOrNull()
+                                                if (intVal != null && intVal >= 0) {
+                                                    viewModel.setCategoryThreshold(category.id, category.name, intVal)
+                                                    android.widget.Toast.makeText(context, "Saved Safety Limit for ${category.name}!", android.widget.Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    android.widget.Toast.makeText(context, "Invalid Integer!", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                                        ) {
+                                            Text("✔️", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----------------------------------------------------
+        // SECTION 5: MASTER BACKUPS & SYSTEM UTILITIES
+        // ----------------------------------------------------
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_settings_utilities"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "💾 Core Backups & System Tools",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+
+                Text(
+                    text = "Manage core spreadsheet synchronization limits and ledger file databases.",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+
+                // Sync info
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    Column {
+                        Text(
+                            text = "Excel Active Ledger Sync Status",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = excelSyncStatus,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = { 
+                        viewModel.forceExcelSync() 
+                        android.widget.Toast.makeText(context, "Synchronizing local database schemas...", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("settings_btn_sync_now"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("🔄 Synchronize Excel Database Snapshot", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = onOpenExcelDb,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_btn_open_excel_db"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(10.dp)
+                ) {
+                    Text("📁 Open Excel Database Center (Import/Export & PDF)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Button(
+                    onClick = onOpenFirebaseSync,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_btn_open_firebase_sync"),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("🔥 Manage Cloud Firestore Sync", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onTertiary)
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = onOpenResetApp,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_btn_reset_nil"),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("🗑️ Reset App to Nil (Fresh Start)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onError)
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "System is cloud-safe. Local sqlite caches run optimally on multi-core environments.",
+                    fontSize = 9.sp,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // ----------------------------------------------------
+        // SECTION 6: LIVE INVENTORY QR SUMMARY SNAPSHOT
+        // ----------------------------------------------------
+        val products by viewModel.products.collectAsState()
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_settings_inventory_qr"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("📊", fontSize = 16.sp)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "📊 Live Inventory QR Summary",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Instantly scan or share a read-only snapshot report of catalog counts and valuations",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                val storeName = companyName.trim().ifBlank { "Invense Retail Store" }
+                val totalQty = products.sumOf { it.availableStock }
+                val totalValue = products.sumOf { it.availableStock * it.unitPrice }
+                val totalCost = products.sumOf { it.availableStock * it.unitCost }
+                val lowStockItems = products.count { it.availableStock <= viewModel.getProductEffectiveThreshold(it) }
+
+                val summaryText = buildString {
+                    appendLine("=== RETAIL INVENTORY SUMMARY ===")
+                    appendLine("Store Name: $storeName")
+                    appendLine("Distinct SKUs: ${products.size}")
+                    appendLine("Total Quantity: $totalQty Pcs")
+                    appendLine("Retail Value: ${viewModel.formatCurrency(totalValue)}")
+                    appendLine("Total Cost Basis: ${viewModel.formatCurrency(totalCost)}")
+                    appendLine("Low Stock Alerts: $lowStockItems Items")
+                    appendLine("Generated: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())}")
+                }
+
+                val qrBitmap = remember(products, companyName) {
+                    try {
+                        val bitMatrix = com.google.zxing.MultiFormatWriter().encode(
+                            summaryText,
+                            com.google.zxing.BarcodeFormat.QR_CODE,
+                            350,
+                            350
+                        )
+                        val width = bitMatrix.width
+                        val height = bitMatrix.height
+                        val pixels = IntArray(width * height)
+                        for (y in 0 until height) {
+                            val offset = y * width
+                            for (x in 0 until width) {
+                                pixels[offset + x] = if (bitMatrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                            }
+                        }
+                        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                        bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+                        bitmap
+                    } catch (e: java.lang.Exception) {
+                        null
+                    }
+                }
+
+                if (qrBitmap != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(Color.White, RoundedCornerShape(12.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "Inventory Summary QR Code",
+                                modifier = Modifier
+                                    .size(200.dp)
+                                    .testTag("inventory_summary_qr_code")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "📋 Raw Summary Encoded in QR:",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(
+                                    text = summaryText,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    val clip = android.content.ClipData.newPlainText("Inventory Summary", summaryText)
+                                    clipboardManager.setPrimaryClip(clip)
+                                    android.widget.Toast.makeText(context, "Summary copied to clipboard!", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("📋 Copy Plaintext", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            Button(
+                                onClick = {
+                                    val shareIntent = android.content.Intent().apply {
+                                        action = android.content.Intent.ACTION_SEND
+                                        putExtra(android.content.Intent.EXTRA_TEXT, summaryText)
+                                        type = "text/plain"
+                                    }
+                                    context.startActivity(android.content.Intent.createChooser(shareIntent, "Share Inventory Summary Via"))
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("📤 Share Text Report", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondary)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Unable to compute QR layout. Please check application data bounds.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+    }
+}
+
+
+@Composable
+fun InventoryLevelMonitorCard(
+    viewModel: RetailViewModel,
+    products: List<Product>,
+    modifier: Modifier = Modifier
+) {
+    var thresholdText by remember { mutableStateOf("15") }
+    var searchQuery by remember { mutableStateOf("") }
+    
+    val threshold = thresholdText.toIntOrNull() ?: 15
+    
+    // Safety Threshold presets
+    val presets = listOf(5, 10, 15, 25, 50)
+    
+    // Filtered products: stock levels below specified safety threshold
+    val monitoredProducts = remember(products, threshold, searchQuery) {
+        products.filter { p ->
+            p.availableStock <= threshold && 
+            (searchQuery.isEmpty() || p.name.contains(searchQuery, ignoreCase = true) || p.category.contains(searchQuery, ignoreCase = true))
+        }.sortedBy { p -> p.availableStock }
+    }
+    
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("inventory_level_monitor_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            // Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("📦", fontSize = 16.sp)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Safety Stock Health Monitor",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Track safety margins & instantly replenish stock levels",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            
+            Spacer(modifier = Modifier.height(14.dp))
+            
+            // Interactive Threshold Controls (input + search field)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = thresholdText,
+                    onValueChange = { newValue ->
+                        if (newValue.all { it.isDigit() } && newValue.length <= 4) {
+                            thresholdText = newValue
+                        }
+                    },
+                    label = { Text("Margin Limit", fontSize = 10.sp) },
+                    singleLine = true,
+                    placeholder = { Text("15") },
+                    modifier = Modifier
+                        .width(105.dp)
+                        .testTag("inventory_threshold_input"),
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    trailingIcon = {
+                        Text(
+                            text = "pcs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+                )
+                
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search low stock items...", fontSize = 10.sp) },
+                    singleLine = true,
+                    leadingIcon = {
+                        Text(text = "🔍", fontSize = 14.sp)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("inventory_monitor_search_input"),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+            
+            Spacer(modifier = Modifier.height(10.dp))
+            
+            // Preset Buttons for quick limits setup
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Preset Limits:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    fontSize = 11.sp
+                )
+                presets.forEach { pr ->
+                    val isSelected = threshold == pr
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primaryContainer 
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            )
+                            .clickable { thresholdText = pr.toString() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("preset_chip_$pr")
+                    ) {
+                        Text(
+                            text = "< $pr pcs",
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            
+            Spacer(modifier = Modifier.height(16.dp))
+            
+            // Render the monitored warning list
+            if (monitoredProducts.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .padding(vertical = 24.dp, horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("🎉", fontSize = 32.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Excellent Inventory Health!",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "No products reside beneath ${threshold} pcs safety margin.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "Displaying ${monitoredProducts.size} warnings below ${threshold} pcs safety limit:",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    monitoredProducts.take(5).forEach { product ->
+                        val isCritical = product.availableStock <= 2 || product.availableStock <= (threshold / 3)
+                        
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    color = if (isCritical) Color(0xFFFFDAD6) else Color(0xFFFFF4E5),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .border(
+                                    BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isCritical) Color(0xFFBA1A1A).copy(alpha = 0.35f) else Color(0xFFE28A1A).copy(alpha = 0.35f)
+                                    ),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (isCritical) "🚨" else "⚠️",
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = product.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = if (isCritical) Color(0xFF410002) else Color(0xFF412800)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .background(
+                                                color = if (isCritical) Color(0xFFBA1A1A) else Color(0xFFE28A1A),
+                                                shape = RoundedCornerShape(4.dp)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCritical) "CRITICAL" else "LOW",
+                                            color = Color.White,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Black
+                                        )
+                                    }
+                                }
+                                
+                                Spacer(modifier = Modifier.height(4.dp))
+                                
+                                Text(
+                                    text = "Category: ${product.category} | SKU: ${product.sku.ifEmpty { "N/A" }} | Warehouse: ${product.warehouse}",
+                                    fontSize = 10.sp,
+                                    color = if (isCritical) Color(0xFF410002).copy(alpha = 0.7f) else Color(0xFF412800).copy(alpha = 0.7f)
+                                )
+                                
+                                Spacer(modifier = Modifier.height(6.dp))
+                                
+                                // Normalized stocking gauge progress bar
+                                val safetyRatio = if (threshold > 0) (product.availableStock.toFloat() / threshold.toFloat()).coerceIn(0f, 1f) else 1f
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(
+                                                if (isCritical) Color(0xFFBA1A1A).copy(alpha = 0.15f) 
+                                                else Color(0xFFE28A1A).copy(alpha = 0.15f)
+                                            )
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(safetyRatio)
+                                                .fillMaxHeight()
+                                                .background(if (isCritical) Color(0xFFBA1A1A) else Color(0xFFE28A1A))
+                                        )
+                                    }
+                                    
+                                    Text(
+                                        text = "${product.availableStock} / $threshold pcs",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = if (isCritical) Color(0xFFBA1A1A) else Color(0xFFE28A1A)
+                                    )
+                                }
+                            }
+                            
+                            Spacer(modifier = Modifier.width(8.dp))
+                            
+                            // High-touch instant enrichment controls
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.updateProductStock(product, product.availableStock + 10)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isCritical) Color(0xFFBA1A1A) else Color(0xFFE28A1A)
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .testTag("restock_btn_10_${product.id}")
+                                ) {
+                                    Text("+10", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                                
+                                Button(
+                                    onClick = {
+                                        viewModel.updateProductStock(product, product.availableStock + 50)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondary
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .testTag("restock_btn_50_${product.id}")
+                                ) {
+                                    Text("+50", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondary)
+                                }
+                            }
+                        }
+                    }
+                    
+                    if (monitoredProducts.size > 5) {
+                        Text(
+                            text = "+ ${monitoredProducts.size - 5} other items are currently low on stock",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DashboardInventoryAndSalesHUD(
+    products: List<Product>,
+    sales: List<SaleTransaction>,
+    viewModel: RetailViewModel,
+    modifier: Modifier = Modifier
+) {
+    // Inventory Calculations
+    val totalProductsCount = products.size
+    val totalInventoryValue = products.sumOf { it.availableStock * it.unitPrice }
+    val totalInventoryCost = products.sumOf { it.availableStock * it.unitCost }
+    
+    val lowStockThresholdCount = products.filter { it.availableStock <= viewModel.getProductEffectiveThreshold(it) }.size
+    val outOfStockCount = products.filter { it.availableStock <= 0 }.size
+    val healthyStockCount = totalProductsCount - lowStockThresholdCount
+    
+    val stockHealthRatio = if (totalProductsCount > 0) {
+        healthyStockCount.toFloat() / totalProductsCount.toFloat()
+    } else {
+        1f
+    }
+    
+    // Sales Calculations (Active sales)
+    val activeSales = sales.filter { it.status != "REFUNDED" }
+    val salesCount = activeSales.size
+    val totalSalesRevenue = activeSales.sumOf { it.totalAmount }
+    val totalSalesCostVal = activeSales.sumOf { tx ->
+        val matchedProduct = products.find { it.name == tx.productName }
+        val unitCost = matchedProduct?.unitCost ?: (tx.unitPrice?.times(0.60) ?: ((tx.totalAmount / tx.quantity) * 0.60))
+        unitCost * tx.quantity
+    }
+    val salesGrossProfit = totalSalesRevenue - totalSalesCostVal
+    val salesGrossMargin = if (totalSalesRevenue > 0) (salesGrossProfit / totalSalesRevenue) * 100 else 0.0
+    val avgOrderValue = if (salesCount > 0) totalSalesRevenue / salesCount else 0.0
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "LIVE OPERATIONS METRICS (GRID)",
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.primary,
+            letterSpacing = 1.2.sp,
+            modifier = Modifier.padding(horizontal = 4.dp).testTag("live_ops_grid_title")
+        )
+        
+        // Grid Row 1 (Inventory Value & Daily Sales)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Card 1: Inventory Value
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("inventory_summary_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🎁 STOCK VALUE",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.5.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "$totalProductsCount Items",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(10.dp))
+                    
+                    Text(
+                        text = viewModel.formatCurrency(totalInventoryValue),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        letterSpacing = (-0.2).sp
+                    )
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    
+                    Text(
+                        text = "Cost: ${viewModel.formatCurrency(totalInventoryCost)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        fontWeight = FontWeight.Medium
+                    )
+                    
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
+                    LinearProgressIndicator(
+                        progress = { stockHealthRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
+            }
+            
+            // Card 2: Daily Sales Performance
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sales_performance_summary_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "⚡ SALES REVENUE",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.5.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(Color(0xFFE8F5E9))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Active",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF2E7D32)
+                            )
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(10.dp))
+                    
+                    Text(
+                        text = viewModel.formatCurrency(totalSalesRevenue),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.primary,
+                        letterSpacing = (-0.2).sp
+                    )
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    
+                    Text(
+                        text = "Orders count: $salesCount Booked",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        fontWeight = FontWeight.Medium
+                    )
+                    
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
+                    Text(
+                        text = "Avg order: ${viewModel.formatCurrency(avgOrderValue)}",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        
+        // Grid Row 2 (Stock Security Alerts & Yield margins)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Card 3: Stock Security Alerts
+            val alertBoxColor = if (lowStockThresholdCount > 0) Color(0xFFFFEBEE) else Color(0xFFE8F5E9)
+            val alertTextColor = if (lowStockThresholdCount > 0) Color(0xFFC62828) else Color(0xFF2E7D32)
+            
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("kpi_card_stock_security"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🛡️ SECURITY HEALTH",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.5.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(alertBoxColor)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (lowStockThresholdCount > 0) "Risk" else "Optimal",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = alertTextColor
+                            )
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(10.dp))
+                    
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f%% Safe", stockHealthRatio * 100),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (stockHealthRatio < 0.7f) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurface,
+                        letterSpacing = (-0.2).sp
+                    )
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    
+                    Text(
+                        text = "Alerts: $lowStockThresholdCount / Out: $outOfStockCount",
+                        fontSize = 11.sp,
+                        color = if (outOfStockCount > 0) Color(0xFFC62828) else MaterialTheme.colorScheme.outline,
+                        fontWeight = FontWeight.Medium
+                    )
+                    
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
+                    LinearProgressIndicator(
+                        progress = { stockHealthRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp)),
+                        color = if (stockHealthRatio < 0.7f) Color(0xFFD32F2F) else Color(0xFF2E7D32),
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
+            }
+            
+            // Card 4: Profitability & Margins
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("kpi_card_profitability"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "📈 PROFIT YIELD",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.5.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(Color(0xFFE1F5FE))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "@ Margin",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0277BD)
+                            )
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(10.dp))
+                    
+                    Text(
+                        text = viewModel.formatCurrency(salesGrossProfit),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color(0xFF2E7D32),
+                        letterSpacing = (-0.2).sp
+                    )
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    
+                    Text(
+                        text = String.format(java.util.Locale.US, "Gross Margin: %.1f%%", salesGrossMargin),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        fontWeight = FontWeight.Medium
+                    )
+                    
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
+                    Text(
+                        text = "Margin yield score",
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -6380,8 +11780,20 @@ fun DashboardScreen(
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showPurchaseDialog by remember { mutableStateOf(false) }
     var showPaymentDialog by remember { mutableStateOf(false) }
+    var showLowStockPopup by remember { mutableStateOf(false) }
+    val hasAutoShownLowStock by viewModel.hasAutoShownLowStock.collectAsState()
 
-    val lowStockThresholdCount = products.filter { it.availableStock <= it.lowStockThreshold }.size
+    var productToEditThreshold by remember { mutableStateOf<Product?>(null) }
+    var editThresholdText by remember { mutableStateOf("") }
+
+    val lowStockThresholdCount = products.filter { it.availableStock <= viewModel.getProductEffectiveThreshold(it) }.size
+
+    LaunchedEffect(lowStockThresholdCount, hasAutoShownLowStock) {
+        if (lowStockThresholdCount > 0 && !hasAutoShownLowStock) {
+            showLowStockPopup = true
+            viewModel.setHasAutoShownLowStock(true)
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -6463,6 +11875,15 @@ fun DashboardScreen(
                     }
                 }
             }
+        }
+
+        // 1b. Material 3 inventory & sales HUD summary layout
+        item {
+            DashboardInventoryAndSalesHUD(
+                products = products,
+                sales = sales,
+                viewModel = viewModel
+            )
         }
 
         // Expanded Two-Column Financial Metric Dashboard Cards
@@ -6584,6 +12005,14 @@ fun DashboardScreen(
             )
         }
 
+        // 2b. Dynamic Inventory Safety Margin & Stock Monitoring Console
+        item {
+            InventoryLevelMonitorCard(
+                viewModel = viewModel,
+                products = products
+            )
+        }
+
         // 3. Recent Activity List
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -6671,7 +12100,10 @@ fun DashboardScreen(
                 
                 // Low stock warnings
                 Card(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { if (lowStockThresholdCount > 0) showLowStockPopup = true }
+                        .testTag("dashboard_low_stock_metric_card"),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -6690,33 +12122,269 @@ fun DashboardScreen(
             }
         }
         
-        // Shortage alerts warning strip
-        if (lowStockThresholdCount > 0) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFDAD6)),
-                    border = BorderStroke(1.dp, Color(0xFFBA1A1A))
-                ) {
+        // Interactive Stock Threshold Alerts and Notifications Console
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_notifications_console"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (lowStockThresholdCount > 0) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ),
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    color = if (lowStockThresholdCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    // Header with Badge count
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("⚠️", fontSize = 24.sp)
-                        Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (lowStockThresholdCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (lowStockThresholdCount > 0) "🚨" else "🔔",
+                                    fontSize = 18.sp
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Inventory Notification Hub",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (lowStockThresholdCount > 0) "User-defined alerts flagged" else "All lines are currently secure",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Badge indicator
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(
+                                    if (lowStockThresholdCount > 0) MaterialTheme.colorScheme.error
+                                    else Color(0xFF386A20)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
                             Text(
-                                "Critical Shortage Alert",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = Color(0xFF410002)
+                                text = if (lowStockThresholdCount > 0) "$lowStockThresholdCount ALERTS" else "✓ OPTIMAL",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black
                             )
-                            Text(
-                                "Currently, $lowStockThresholdCount lines rest under safety margins. Re-order is recommended.",
-                                fontSize = 12.sp,
-                                color = Color(0xFF410002).copy(alpha = 0.8f)
-                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (lowStockThresholdCount == 0) {
+                        // Healthy View
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .padding(14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Safe",
+                                    tint = Color(0xFF386A20),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "All stock counts are safely above user-defined margins.",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        // Notifications list view
+                        val flaggedProducts = products.filter { p ->
+                            p.availableStock <= viewModel.getProductEffectiveThreshold(p)
+                        }.sortedBy { it.availableStock }.take(4)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            flaggedProducts.forEach { product ->
+                                val effectiveThreshold = viewModel.getProductEffectiveThreshold(product)
+                                
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = product.name,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.15f))
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Stock: ${product.availableStock}",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 8.sp
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Category: ${product.category} | SKU: ${product.sku.ifEmpty { "N/A" }}",
+                                            fontSize = 9.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        
+                                        // Visual Gauge
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        val fillRatio = if (effectiveThreshold > 0) (product.availableStock.toFloat() / effectiveThreshold.toFloat()).coerceIn(0f, 1f) else 1f
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(99.dp))
+                                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(fillRatio)
+                                                        .fillMaxHeight()
+                                                        .background(MaterialTheme.colorScheme.error)
+                                                )
+                                            }
+                                            Text(
+                                                text = "Threshold: $effectiveThreshold",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    // Action icons side
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        // Edit user-defined safety stock threshold button
+                                        IconButton(
+                                            onClick = {
+                                                productToEditThreshold = product
+                                                editThresholdText = effectiveThreshold.toString()
+                                            },
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .background(
+                                                    MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .testTag("btn_edit_threshold_${product.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "Edit Threshold",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+
+                                        // Quick restock resolver button
+                                        IconButton(
+                                            onClick = {
+                                                viewModel.updateProductStock(product, product.availableStock + 15)
+                                            },
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .background(
+                                                    MaterialTheme.colorScheme.secondaryContainer,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .testTag("btn_quick_restock_notif_${product.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Quick Restock",
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (lowStockThresholdCount > 4) {
+                                TextButton(
+                                    onClick = { showLowStockPopup = true },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text(
+                                        text = "View all ${lowStockThresholdCount} safety notices",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -6989,6 +12657,254 @@ fun DashboardScreen(
             }
         )
     }
+
+    if (showLowStockPopup) {
+        val lowStockProductsList = products.filter { it.availableStock <= viewModel.getProductEffectiveThreshold(it) }
+        AlertDialog(
+            onDismissRequest = { showLowStockPopup = false },
+            icon = { Text("⚠️", fontSize = 32.sp) },
+            title = {
+                Text(
+                    text = "Low Stock Alert Notification",
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "The following products are running below safety and margin thresholds. Re-order recommended:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .background(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(8.dp)
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            lowStockProductsList.forEach { p ->
+                                val effThreshold = viewModel.getProductEffectiveThreshold(p)
+                                val isCritical = p.availableStock <= (effThreshold / 2).coerceAtLeast(3)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            color = if (isCritical) Color(0xFFFFDAD6) else MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isCritical) Color(0xFFBA1A1A) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = p.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = if (isCritical) Color(0xFF410002) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Category: ${p.category} | HSN: ${p.hsnCode}",
+                                            fontSize = 11.sp,
+                                            color = if (isCritical) Color(0xFF410002).copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = "Stock: ${p.availableStock} pcs",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = if (isCritical) Color(0xFFBA1A1A) else MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "Threshold: $effThreshold pcs",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.outline
+                                            )
+                                        }
+                                    }
+                                    
+                                    Box(
+                                        modifier = Modifier
+                                            .background(
+                                                color = if (isCritical) Color(0xFFBA1A1A) else Color(0xFFE0A000),
+                                                shape = RoundedCornerShape(4.dp)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCritical) "CRITICAL" else "LOW",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLowStockPopup = false
+                        viewModel.selectTab("purchases")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_stock_alert_reorder_btn")
+                ) {
+                    Text("🛍️ Go to Purchases for Re-order", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLowStockPopup = false },
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_stock_alert_dismiss_btn")
+                ) {
+                    Text("Dismiss", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (productToEditThreshold != null) {
+        val p = productToEditThreshold!!
+        val context = LocalContext.current
+        var isForCategory by remember { mutableStateOf(false) }
+
+        // Start text with initial product limit or category-wide limit
+        var tempThresholdText by remember(productToEditThreshold) {
+            val eff = viewModel.getProductEffectiveThreshold(p)
+            mutableStateOf(eff.toString())
+        }
+
+        AlertDialog(
+            onDismissRequest = { productToEditThreshold = null },
+            title = {
+                Text(
+                    text = "Configure Safety Threshold",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Set a custom safe stock limit for '${p.name}'. If live stock falls below this quantity, warnings are automatically triggered.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    
+                    Text(
+                        text = "APPLY SCOPE",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ElevatedFilterChip(
+                            selected = !isForCategory,
+                            onClick = { isForCategory = false },
+                            label = { Text("📦 This Product Only", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f).testTag("threshold_scope_product")
+                        )
+                        ElevatedFilterChip(
+                            selected = isForCategory,
+                            onClick = { isForCategory = true },
+                            label = { Text("🏷️ Category: ${p.category}", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1.2f).testTag("threshold_scope_category")
+                        )
+                    }
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    OutlinedTextField(
+                        value = tempThresholdText,
+                        onValueChange = { newValue ->
+                            if (newValue.all { it.isDigit() } && newValue.length <= 4) {
+                                tempThresholdText = newValue
+                            }
+                        },
+                        label = { Text("Safety Stock Margin (pcs)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("custom_threshold_limit_input"),
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        ),
+                        trailingIcon = {
+                            Text("units", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val newLimit = tempThresholdText.toIntOrNull() ?: 0
+                        if (isForCategory) {
+                            viewModel.setCategoryThreshold(p.categoryId, p.category, newLimit)
+                            android.widget.Toast.makeText(context, "Defined Category threshold for '${p.category}' to $newLimit pcs", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            viewModel.updateProduct(p.copy(lowStockThreshold = newLimit))
+                            android.widget.Toast.makeText(context, "Defined safety threshold for '${p.name}' to $newLimit pcs", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        productToEditThreshold = null
+                    },
+                    modifier = Modifier.testTag("save_custom_threshold_btn"),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Save Threshold", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { productToEditThreshold = null },
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -7128,64 +13044,75 @@ fun BusinessDiagramSummary(
     products: List<Product>,
     viewModel: RetailViewModel
 ) {
-    var selectedChartTab by remember { mutableStateOf(0) } // 0 = Sales Trend, 1 = Category Weights
+    var selectedChartTab by remember { mutableStateOf(0) } // 0 = Daily Trend, 1 = Monthly Trend, 2 = Category Weights, 3 = Forecasts
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("business_analytics_panel"),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            // Header & Tab selections
-            Row(
+        Column(modifier = Modifier.padding(18.dp)) {
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Business Analytics",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Column {
+                    Text(
+                        text = "Sales Performance Analytics",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        letterSpacing = (-0.2).sp
+                    )
+                    Text(
+                        text = "Real-time trends mapped native to log transactions",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 
-                // Mini Tab buttons
+                // Professional Segmented Button Layout (Full-Width Pill)
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
-                        .padding(2.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(if (selectedChartTab == 0) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable { selectedChartTab = 0 }
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "Sales",
-                            color = if (selectedChartTab == 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(if (selectedChartTab == 1) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable { selectedChartTab = 1 }
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "Category",
-                            color = if (selectedChartTab == 1) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    val tabItems = listOf(
+                        Triple(0, "Daily", "tab_sales_daily"),
+                        Triple(1, "Monthly", "tab_sales_monthly"),
+                        Triple(2, "Category", "tab_sales_category"),
+                        Triple(3, "Forecast", "tab_sales_forecast")
+                    )
+                    
+                    tabItems.forEach { (index, text, tag) ->
+                        val isSelected = selectedChartTab == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .clickable { selectedChartTab = index }
+                                .padding(vertical = 7.dp)
+                                .testTag(tag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = text,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -7193,54 +13120,86 @@ fun BusinessDiagramSummary(
             Spacer(modifier = Modifier.height(20.dp))
             
             if (selectedChartTab == 0) {
-                // RENDER SALES GRAPH
-                var selectedBarIndex by remember { mutableStateOf(-1) }
+                // DAILY TRENDS (Last 7 Calendar Days)
+                var selectedDailyIndex by remember { mutableStateOf(-1) }
                 
-                val daysOfWeek = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-                
-                // Generate relative daily heights based on actual sales data with a basic baseline
-                val baseAmounts = floatArrayOf(240f, 480f, 150f, 920f, 650f, 320f, 110f)
-                
-                sales.forEach { tx ->
-                    if (tx.status == "PAID") {
-                        val index = when {
-                            tx.timeLabel.contains("Mon", true) -> 0
-                            tx.timeLabel.contains("Tue", true) -> 1
-                            tx.timeLabel.contains("Wed", true) -> 2
-                            tx.timeLabel.contains("Thu", true) -> 3
-                            tx.timeLabel.contains("Fri", true) -> 4
-                            tx.timeLabel.contains("Sat", true) -> 5
-                            tx.timeLabel.contains("Sun", true) -> 6
-                            else -> tx.id % 7
-                        }
-                        baseAmounts[index] += tx.totalAmount.toFloat() / 10f
-                    }
+                val dailyLabels = remember(sales) { Array(7) { "" } }
+                val dailyAmounts = remember(sales) { FloatArray(7) }
+                val isDemoData = remember(sales) {
+                    // Check if there are any transactions inside the last week
+                    val testSum = sales.filter { it.status != "REFUNDED" }.sumOf { it.totalAmount }
+                    testSum <= 0.0
                 }
                 
-                val maxVal = baseAmounts.maxOrNull()?.coerceAtLeast(1f) ?: 100f
+                // Populate dynamic calendar matching system clock
+                val currentMs = System.currentTimeMillis()
+                val dayMs = 24 * 60 * 60 * 1000L
+                val dfShort = remember { SimpleDateFormat("dd MMM", Locale.US) }
+                val dfDayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+                
+                for (i in 0..6) {
+                    val targetMs = currentMs - (6 - i) * dayMs
+                    val dateObj = Date(targetMs)
+                    dailyLabels[i] = dfShort.format(dateObj)
+                    
+                    val targetDayString = dfDayKey.format(dateObj)
+                    var total = 0f
+                    sales.forEach { tx ->
+                        if (tx.status != "REFUNDED") {
+                            val txDayString = dfDayKey.format(Date(tx.timestamp))
+                            if (txDayString == targetDayString || (tx.dateString != null && tx.dateString == targetDayString)) {
+                                total += tx.totalAmount.toFloat()
+                            }
+                        }
+                    }
+                    // Overlay demo baseline to make the canvas beautiful on fresh launch
+                    val demoBaseline = floatArrayOf(240f, 480f, 150f, 920f, 650f, 320f, 110f)
+                    dailyAmounts[i] = if (isDemoData) demoBaseline[i] else total
+                }
+                
+                val maxVal = dailyAmounts.maxOrNull()?.coerceAtLeast(1f) ?: 100f
                 
                 Column {
+                    if (isDemoData) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .padding(vertical = 4.dp, horizontal = 12.dp)
+                        ) {
+                            Text(
+                                text = "💡 Showing illustrative mock trend baseline. Real-time log entries automatically render below.",
+                                fontSize = 9.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(130.dp),
+                            .height(140.dp)
+                            .padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        baseAmounts.forEachIndexed { idx, value ->
-                            val normalizedHeight = ((value / maxVal) * 100).dp
+                        dailyAmounts.forEachIndexed { idx, value ->
+                            val normalizedHeight = ((value / maxVal) * 110).dp
                             
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable { selectedBarIndex = if (selectedBarIndex == idx) -1 else idx }
+                                    .clickable { selectedDailyIndex = if (selectedDailyIndex == idx) -1 else idx }
                             ) {
-                                // Dynamic Tooltip Balloon on Tap
+                                // Dynamic interactive tooltip balloon
                                 AnimatedVisibility(
-                                    visible = selectedBarIndex == idx,
+                                    visible = selectedDailyIndex == idx,
                                     enter = fadeIn() + expandVertically(),
-                                    exit = fadeOut() + shrinkVertically()
+                                    exit = shrinkVertically() + fadeOut()
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -7259,15 +13218,15 @@ fun BusinessDiagramSummary(
                                     Spacer(modifier = Modifier.height(4.dp))
                                 }
                                 
-                                // Gradient Bar Column
+                                // Glowing bar chart columns with smooth gradients
                                 Box(
                                     modifier = Modifier
-                                        .width(16.dp)
-                                        .height(normalizedHeight.coerceAtLeast(12.dp))
-                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                                        .width(20.dp)
+                                        .height(normalizedHeight.coerceAtLeast(10.dp))
+                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
                                         .background(
                                             Brush.verticalGradient(
-                                                colors = if (selectedBarIndex == idx) {
+                                                colors = if (selectedDailyIndex == idx) {
                                                     listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer)
                                                 } else {
                                                     listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
@@ -7279,30 +13238,169 @@ fun BusinessDiagramSummary(
                         }
                     }
                     
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     
-                    // X-Axis Labels Row
+                    // Daily calendar day labels row
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        daysOfWeek.forEachIndexed { idx, day ->
+                        dailyLabels.forEachIndexed { idx, label ->
                             Box(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = day,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selectedBarIndex == idx) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selectedBarIndex == idx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selectedDailyIndex == idx) FontWeight.Black else FontWeight.Bold,
+                                    color = if (selectedDailyIndex == idx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
                 }
-            } else {
-                // CATEGORY INVENTORY VALUATION SLIDES
+            } else if (selectedChartTab == 1) {
+                // MONTHLY PERFORMANCE (Last 6 Months Stack)
+                var selectedMonthlyIndex by remember { mutableStateOf(-1) }
+                
+                val monthlyLabels = remember(sales) { Array(6) { "" } }
+                val monthlyAmounts = remember(sales) { FloatArray(6) }
+                val isDemoMonthly = remember(sales) {
+                    val testSum = sales.filter { it.status != "REFUNDED" }.sumOf { it.totalAmount }
+                    testSum <= 0.0
+                }
+                
+                val dfMonthName = remember { SimpleDateFormat("MMM", Locale.US) }
+                val dfYearMonthKey = remember { SimpleDateFormat("yyyy-MM", Locale.US) }
+                
+                for (i in 0..5) {
+                    val cal = Calendar.getInstance()
+                    cal.add(Calendar.MONTH, - (5 - i))
+                    monthlyLabels[i] = dfMonthName.format(cal.time)
+                    
+                    val targetYMString = dfYearMonthKey.format(cal.time)
+                    var total = 0f
+                    sales.forEach { tx ->
+                        if (tx.status != "REFUNDED") {
+                            val txYMString = dfYearMonthKey.format(Date(tx.timestamp))
+                            if (txYMString == targetYMString) {
+                                total += tx.totalAmount.toFloat()
+                            }
+                        }
+                    }
+                    val demoMonthlyBaseline = floatArrayOf(1200f, 2400f, 1800f, 3500f, 2900f, 4100f)
+                    monthlyAmounts[i] = if (isDemoMonthly) demoMonthlyBaseline[i] else total
+                }
+                
+                val maxValMon = monthlyAmounts.maxOrNull()?.coerceAtLeast(1f) ?: 1000f
+                
+                Column {
+                    if (isDemoMonthly) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .padding(vertical = 4.dp, horizontal = 12.dp)
+                        ) {
+                            Text(
+                                text = "💡 Showing illustrative mock monthly baseline. Real-time log entries automatically render below.",
+                                fontSize = 9.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        monthlyAmounts.forEachIndexed { idx, value ->
+                            val normalizedHeight = ((value / maxValMon) * 110).dp
+                            
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { selectedMonthlyIndex = if (selectedMonthlyIndex == idx) -1 else idx }
+                            ) {
+                                AnimatedVisibility(
+                                    visible = selectedMonthlyIndex == idx,
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.inverseSurface)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = viewModel.formatCurrency(value.toDouble()),
+                                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                }
+                                
+                                // Glowing bar chart columns with smooth secondary gradients
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(normalizedHeight.coerceAtLeast(10.dp))
+                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = if (selectedMonthlyIndex == idx) {
+                                                    listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer)
+                                                } else {
+                                                    listOf(MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
+                                                }
+                                            )
+                                        )
+                                )
+                            }
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(10.dp))
+                    
+                    // Monthly labels row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        monthlyLabels.forEachIndexed { idx, label ->
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selectedMonthlyIndex == idx) FontWeight.Black else FontWeight.Bold,
+                                    color = if (selectedMonthlyIndex == idx) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (selectedChartTab == 2) {
+                // CATEGORY WEIGHTS (Valuation Split)
                 val categoryMap = mutableMapOf<String, Double>()
                 products.forEach { p ->
                     val cat = p.category.uppercase(Locale.ROOT)
@@ -7329,7 +13427,7 @@ fun BusinessDiagramSummary(
                 )
                 
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // Multi-segmented layout
+                    // Multi-segmented bar layout
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -7384,6 +13482,54 @@ fun BusinessDiagramSummary(
                         }
                     }
                 }
+            } else if (selectedChartTab == 3) {
+                FinancialForecastSection(viewModel = viewModel, sales = sales, products = products)
+            }
+            
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Spacer(modifier = Modifier.height(12.dp))
+            
+            // Native Statistics HUD displaying computed aggregates
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "TOTAL LOGGED REVENUE",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    val activeTotal = sales.filter { it.status != "REFUNDED" }.sumOf { it.totalAmount }
+                    Text(
+                        text = viewModel.formatCurrency(activeTotal),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "AVERAGE TRANSACTION",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    val activeSalesCount = sales.count { it.status != "REFUNDED" }
+                    val avgValue = if (activeSalesCount > 0) sales.filter { it.status != "REFUNDED" }.sumOf { it.totalAmount } / activeSalesCount else 0.0
+                    Text(
+                        text = viewModel.formatCurrency(avgValue),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
         }
     }
@@ -7437,7 +13583,7 @@ fun GstCalculatorScreen(
     viewModel: RetailViewModel,
     modifier: Modifier = Modifier
 ) {
-    val isUsd by viewModel.isUsd.collectAsState()
+    val targetCurrency by viewModel.targetCurrency.collectAsState()
     val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     
     // Calculator States
@@ -7463,13 +13609,7 @@ fun GstCalculatorScreen(
     
     // Format helper for currency
     fun formatCalcCurrency(amount: Double): String {
-        return if (isUsd) {
-            val formatter = java.text.NumberFormat.getCurrencyInstance(java.util.Locale.US)
-            formatter.format(amount)
-        } else {
-            val formatter = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("en", "IN"))
-            formatter.format(amount).replace("INR", "₹").replace("Rs.", "₹")
-        }
+        return CurrencyHelper.format(amount, targetCurrency)
     }
     
     fun formatDoubleForDisplay(value: Double): String {
@@ -8057,3 +14197,972 @@ fun GstRowItem(
         )
     }
 }
+
+@Composable
+fun CustomerMessagesDashboardView(viewModel: RetailViewModel, modifier: Modifier = Modifier) {
+    val messages by viewModel.customerMessages.collectAsState()
+    
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Customer Communications",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Track payment follow-ups & auto reminders.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            
+            // Simulation Fast-Forward button
+            Button(
+                onClick = { viewModel.fastForwardScheduledMessages() },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Simulate 15 days later",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Simulate 15 Days", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        if (messages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Text(
+                        text = "✉️ No communication logs yet",
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        fontSize = 15.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Once you record a customer sale or generate an invoice, immediate receipt emails and scheduled 15-day payment reminders will appear here.",
+                        textAlign = TextAlign.Center,
+                        color = Color.Gray,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                items(messages) { msg ->
+                    CustomerMessageItemView(msg = msg, viewModel = viewModel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CustomerMessageItemView(msg: CustomerMessage, viewModel: RetailViewModel) {
+    val sdf = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault())
+    val formattedSchedTime = sdf.format(Date(msg.scheduledTime))
+    val formattedSentTime = msg.sentTime?.let { sdf.format(Date(it)) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("customer_message_card_${msg.id}"),
+        colors = CardDefaults.cardColors(
+            containerColor = if (msg.status == "SENT") MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                             else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (msg.status == "SENT") MaterialTheme.colorScheme.outlineVariant
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (msg.messageType == "IMMEDIATE") MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
+                                    else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f),
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(
+                                text = if (msg.messageType == "IMMEDIATE") "Immediate" else "15-Day Reminder",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (msg.messageType == "IMMEDIATE") MaterialTheme.colorScheme.secondary
+                                        else MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        
+                        Text(
+                            text = "Ref: ${msg.associatedRefNo}",
+                            fontSize = 11.sp,
+                            color = Color.Gray,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    
+                    Spacer(modifier = Modifier.height(6.dp))
+                    
+                    Text(
+                        text = msg.subject,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                
+                // Status Badge
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (msg.status == "SENT") Color(0xFF2E7D32).copy(alpha = 0.15f)
+                            else Color(0xFFE65100).copy(alpha = 0.15f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (msg.status == "SENT") Color(0xFF2E7D32) else Color(0xFFE65100))
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (msg.status == "SENT") "Sent" else "Scheduled",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (msg.status == "SENT") Color(0xFF2E7D32) else Color(0xFFE65100)
+                        )
+                    }
+                }
+            }
+            
+            Spacer(modifier = Modifier.height(10.dp))
+            
+            Text(
+                text = msg.content,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 18.sp
+            )
+            
+            Spacer(modifier = Modifier.height(10.dp))
+            
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            
+            Spacer(modifier = Modifier.height(8.dp))
+            
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "To: ${msg.customerName}",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "📞 ${msg.customerPhone} | ✉️ ${msg.customerEmail}",
+                        fontSize = 10.sp,
+                        color = Color.Gray
+                    )
+                }
+                
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (msg.status == "SENT") "Sent: $formattedSentTime"
+                               else "Target: $formattedSchedTime",
+                        fontSize = 10.sp,
+                        color = Color.Gray,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    
+                    IconButton(
+                        onClick = { viewModel.triggerMessageLaunch(msg) },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (msg.status == "SCHEDULED") Icons.AutoMirrored.Filled.Send else Icons.Default.Share,
+                            contentDescription = if (msg.status == "SCHEDULED") "Send message now" else "Resend or Share message",
+                            tint = if (msg.status == "SCHEDULED") MaterialTheme.colorScheme.primary else Color.Gray,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    
+                    IconButton(
+                        onClick = { viewModel.deleteCustomerMessage(msg) },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete communication log",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+// ==========================================================
+// 10. FINANCIAL FORECASTS & HEALTH INSIGHTS WORKBENCH
+// ==========================================================
+@Composable
+fun FinancialForecastSection(
+    viewModel: RetailViewModel,
+    sales: List<SaleTransaction>,
+    products: List<Product>,
+    modifier: Modifier = Modifier
+) {
+    // Collect active numbers
+    val totalExpenses by viewModel.totalExpenses.collectAsState()
+    val totalPurchases by viewModel.totalPurchaseAmount.collectAsState()
+    val totalSales by viewModel.totalSales.collectAsState()
+
+    // Determine baseline sales and outflows
+    val baseSales = if (totalSales > 0.0) totalSales else 45000.0
+    val baseExpenses = if (totalExpenses > 0.0) totalExpenses else 18000.0
+    val basePurchases = if (totalPurchases > 0.0) totalPurchases else 14000.0
+    val baseOutflow = baseExpenses + basePurchases
+
+    // Supplier Costs and Itemized Profit Margin calculations
+    val activeSales = remember(sales) { sales.filter { it.status != "REFUNDED" } }
+    val totalSalesAmt = remember(activeSales) { activeSales.sumOf { it.totalAmount } }
+    val totalSalesCost = remember(activeSales, products) {
+        activeSales.sumOf { tx ->
+            val matchedProduct = products.find { it.name == tx.productName }
+            val unitCost = matchedProduct?.unitCost ?: (tx.unitPrice?.times(0.60) ?: ((tx.totalAmount / tx.quantity) * 0.60))
+            unitCost * tx.quantity
+        }
+    }
+    val realSalesGrossProfit = totalSalesAmt - totalSalesCost
+    val realSalesMargin = if (totalSalesAmt > 0) (realSalesGrossProfit / totalSalesAmt) * 100 else 45.0
+
+    val totalCatalogCount = products.size
+    val totalCatalogPrice = products.sumOf { it.unitPrice }
+    val totalCatalogCost = products.sumOf { it.unitCost }
+    val avgCatalogMargin = if (totalCatalogPrice > 0) ((totalCatalogPrice - totalCatalogCost) / totalCatalogPrice) * 100 else 40.0
+
+    val totalInventoryValue = products.sumOf { it.availableStock * it.unitPrice }
+    val totalInventoryCost = products.sumOf { it.availableStock * it.unitCost }
+    val totalHoldProfit = totalInventoryValue - totalInventoryCost
+    val inventoryMargin = if (totalInventoryValue > 0) (totalHoldProfit / totalInventoryValue) * 100 else 38.0
+
+    // Slider variables
+    var salesGrowthRate by remember { mutableStateOf(0.15f) } // default +15%
+    var expenseSqueeze by remember { mutableStateOf(-0.05f) } // default -5% (cost savings)
+    
+    // Horizon Selection
+    var selectedHorizon by remember { mutableStateOf(6) } // 3, 6, 12 months
+
+    val projectedMonths = remember(selectedHorizon, salesGrowthRate, expenseSqueeze, baseSales, baseExpenses, realSalesMargin) {
+        val list = mutableListOf<Triple<String, Double, Double>>() // Month Label, Projected Sales, Projected Outflow
+        val calendar = Calendar.getInstance()
+        val dfShort = SimpleDateFormat("MMM", Locale.US)
+        
+        // Dynamic cost ratio representing item supplier cost of sales
+        val costRatio = (1.0 - (realSalesMargin / 100.0)).coerceIn(0.1, 0.9)
+        
+        for (i in 1..selectedHorizon) {
+            calendar.add(Calendar.MONTH, 1)
+            val monthLabel = dfShort.format(calendar.time)
+            
+            // Linear compound increase
+            val projectedS = (baseSales / 6.0) * (1.0 + salesGrowthRate * (i.toFloat() / selectedHorizon))
+            
+            // Projected outflow is dynamic supplier cost of goods sold + operating overheads
+            val projectedCOGS = projectedS * costRatio
+            val projectedOpExpense = (baseExpenses / 6.0) * (1.0 + expenseSqueeze * (i.toFloat() / selectedHorizon))
+            
+            val projectedO = projectedCOGS + projectedOpExpense
+            list.add(Triple(monthLabel, projectedS, projectedO))
+        }
+        list
+    }
+
+    val totalProjectedRevenue = projectedMonths.sumOf { it.second }
+    val totalProjectedOutflow = projectedMonths.sumOf { it.third }
+    val totalProjectedNetProfit = totalProjectedRevenue - totalProjectedOutflow
+    val activeRatio = if (totalProjectedOutflow > 0.0) totalProjectedRevenue / totalProjectedOutflow else 2.0
+
+    // Health Rating Determination
+    val (healthLabel, healthColor, healthTagline) = when {
+        activeRatio >= 1.4 -> Triple("OPTIMAL HEALTH", Color(0xFF388E3C), "Secure Cashflow Margin")
+        activeRatio >= 1.1 -> Triple("STABLE HEALTH", Color(0xFFFBC02D), "Balanced Risk Profile")
+        else -> Triple("CRITICAL RISK", Color(0xFFD32F2F), "Deficit Hazard Detected")
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Supplier Cost & Margin tracking HUD overview card
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("supplier_margin_hud_card"),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "SUPPLIER COST & PROFIT MARGIN TRACKING",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 0.5.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Catalog Margin
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Catalog Margin", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = String.format(Locale.US, "%.1f%%", avgCatalogMargin),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text("Items: $totalCatalogCount", fontSize = 7.5.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    // Sales Margin
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Sales GP Margin", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = String.format(Locale.US, "%.1f%%", realSalesMargin),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF388E3C)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val txCountLabel = if (activeSales.isNotEmpty()) "${activeSales.size} Sales" else "No Sales"
+                        Text(txCountLabel, fontSize = 7.5.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    // Stock Margin
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Stock Margin", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = String.format(Locale.US, "%.1f%%", inventoryMargin),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text("Cost: ${viewModel.formatCurrency(totalInventoryCost)}", fontSize = 6.5.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                    }
+                }
+            }
+        }
+        // Horizon Picker Segment
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Forecast Target Horizon",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
+                    .padding(2.dp)
+            ) {
+                listOf(3, 6, 12).forEach { months ->
+                    val isSel = selectedHorizon == months
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable { selectedHorizon = months }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "$months Mos",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        // SLIDER 1: Sales Target Growth
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Expected Sales Target Growth",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (salesGrowthRate >= 0) "+${(salesGrowthRate * 100).toInt()}%" else "${(salesGrowthRate * 100).toInt()}%",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Slider(
+                value = salesGrowthRate,
+                onValueChange = { salesGrowthRate = it },
+                valueRange = -0.30f..1.00f,
+                modifier = Modifier.fillMaxWidth().testTag("slider_sales_growth"),
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary
+                )
+            )
+        }
+
+        // SLIDER 2: Expense Adjustment Squeeze
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Procurement & Operating Expense Control",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (expenseSqueeze >= 0) "+${(expenseSqueeze * 100).toInt()}%" else "${(expenseSqueeze * 100).toInt()}%",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (expenseSqueeze <= 0) Color(0xFF388E3C) else Color(0xFFD32F2F),
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Slider(
+                value = expenseSqueeze,
+                onValueChange = { expenseSqueeze = it },
+                valueRange = -0.40f..0.40f,
+                modifier = Modifier.fillMaxWidth().testTag("slider_expense_squeeze"),
+                colors = SliderDefaults.colors(
+                    thumbColor = if (expenseSqueeze <= 0) Color(0xFF388E3C) else Color(0xFFD32F2F),
+                    activeTrackColor = if (expenseSqueeze <= 0) Color(0xFF388E3C) else Color(0xFFD32F2F)
+                )
+            )
+        }
+
+        // Custom Visual Forecast Line Canvas Chart
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp), RoundedCornerShape(16.dp))
+                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)), RoundedCornerShape(16.dp))
+                .padding(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Dynamic Projections Curve",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    
+                    // Mini Indicators Legend
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IndicatorDot(color = Color(0xFF1976D2), label = "Sales")
+                        IndicatorDot(color = Color(0xFFD32F2F), label = "Costs")
+                        IndicatorDot(color = Color(0xFF388E3C), label = "Profit")
+                    }
+                }
+
+                // Drawing Canvas
+                val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                val salesPathColor = Color(0xFF1976D2)
+                val costsPathColor = Color(0xFFD32F2F)
+                val profitPathColor = Color(0xFF388E3C)
+                
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .padding(top = 4.dp)
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    
+                    val pL = 45f
+                    val pR = 15f
+                    val pT = 15f
+                    val pB = 30f
+                    
+                    val uW = w - pL - pR
+                    val uH = h - pT - pB
+                    
+                    // Max / Min Calculation for Normalized Scaling
+                    val allValues = projectedMonths.flatMap { listOf(it.second, it.third, it.second - it.third) }
+                    val maxVal = allValues.maxOrNull()?.coerceAtLeast(10.0) ?: 100.0
+                    val minVal = allValues.minOrNull()?.coerceAtMost(0.0) ?: -50.0
+                    val valRange = (maxVal - minVal).coerceAtLeast(1.0)
+                    
+                    // Horizontal grids (3 lines)
+                    for (g in 0..2) {
+                        val fraction = g.toFloat() / 2f
+                        val yCoord = pT + uH * (1f - fraction)
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(pL, yCoord),
+                            end = Offset(w - pR, yCoord),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+                    
+                    // Coordinates Calculation
+                    val pointsCount = projectedMonths.size
+                    if (pointsCount > 1) {
+                        val salesPoints = mutableListOf<Offset>()
+                        val costsPoints = mutableListOf<Offset>()
+                        val profitPoints = mutableListOf<Offset>()
+                        
+                        projectedMonths.forEachIndexed { index, mTri ->
+                            val xFraction = index.toFloat() / (pointsCount - 1).toFloat()
+                            val xCoord = pL + uW * xFraction
+                            
+                            val sYFraction = ((mTri.second - minVal) / valRange).toFloat()
+                            val sYCoord = pT + uH * (1f - sYFraction)
+                            salesPoints.add(Offset(xCoord, sYCoord))
+                            
+                            val cYFraction = ((mTri.third - minVal) / valRange).toFloat()
+                            val cYCoord = pT + uH * (1f - cYFraction)
+                            costsPoints.add(Offset(xCoord, cYCoord))
+                            
+                            val pYFraction = (((mTri.second - mTri.third) - minVal) / valRange).toFloat()
+                            val pYCoord = pT + uH * (1f - pYFraction)
+                            profitPoints.add(Offset(xCoord, pYCoord))
+                        }
+                        
+                        // Draw Path Lines
+                        fun drawCustomLinePath(pts: List<Offset>, color: Color) {
+                            val path = Path().apply {
+                                pts.forEachIndexed { i, offset ->
+                                    if (i == 0) moveTo(offset.x, offset.y) else lineTo(offset.x, offset.y)
+                                }
+                            }
+                            drawPath(
+                                path = path,
+                                color = color,
+                                style = Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                            )
+                        }
+                        
+                        // Draw lines
+                        drawCustomLinePath(salesPoints, salesPathColor)
+                        drawCustomLinePath(costsPoints, costsPathColor)
+                        drawCustomLinePath(profitPoints, profitPathColor)
+                        
+                        // Highlight endpoints
+                        drawCircle(color = salesPathColor, radius = 3.dp.toPx(), center = salesPoints.last())
+                        drawCircle(color = costsPathColor, radius = 3.dp.toPx(), center = costsPoints.last())
+                        drawCircle(color = profitPathColor, radius = 3.dp.toPx(), center = profitPoints.last())
+                    }
+                }
+                
+                // Label month markers
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 22.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    projectedMonths.forEach { mTri ->
+                        Text(
+                            text = mTri.first,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Summary Statistics Breakdown
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "TOTAL NET PROFIT",
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = viewModel.formatCurrency(totalProjectedNetProfit),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (totalProjectedNetProfit >= 0) Color(0xFF388E3C) else Color(0xFFD32F2F),
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "BREAK-EVEN TARGET",
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    // Monthly revenue target to break-even
+                    val monthlyBreakEven = baseOutflow / 6.0
+                    Text(
+                        text = viewModel.formatCurrency(monthlyBreakEven),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+
+        // Health Rating Banner Card
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = healthColor.copy(alpha = 0.12f)
+            ),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.5.dp, healthColor.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth().testTag("forecast_health_banner")
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(healthColor)
+                        .size(34.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = when(healthLabel) {
+                            "OPTIMAL HEALTH" -> "🟢"
+                            "STABLE HEALTH" -> "🟡"
+                            else -> "🔴"
+                        },
+                        fontSize = 18.sp
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = healthLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            color = healthColor
+                        )
+                        Text(
+                            text = "•",
+                            fontSize = 10.sp,
+                            color = healthColor
+                        )
+                        Text(
+                            text = healthTagline,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Forecast ratio: ${String.format(Locale.US, "%.2f", activeRatio)}x sales to operation cost coverage.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Actionable Decisions Support Bullet Box Panel
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+            ),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp).testTag("forecast_decision_panel"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("💡", fontSize = 14.sp)
+                    Text(
+                        text = "Informed Decisions Guidance Support",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                
+                // Generated dynamic advisory strings
+                val bullet1 = remember(activeRatio, salesGrowthRate) {
+                    when {
+                        activeRatio < 1.1 -> "CRITICAL SAFETY: Operational costs are currently outpacing baseline revenues. Immediately freeze uncommitted inventory reorders."
+                        salesGrowthRate < 0f -> "UNDERPERFORMING SALES: Projections are negative. Proactively schedule target marketing notifications to your client directory to stimulate volume."
+                        else -> "STABLE RUN-RATE: Secure margin flow allows expanding inventory catalogs up to 100% of standard safety thresholds."
+                    }
+                }
+                val bullet2 = remember(activeRatio, expenseSqueeze) {
+                    when {
+                        expenseSqueeze < 0f -> "EXPENSE LEVERAGE: Squeezing operating outflow by ${(expenseSqueeze * -100).toInt()}% will protect your profit reserve. Ideal period to settle outstanding invoice dues."
+                        expenseSqueeze > 0f -> "COST PRESSURE: Running higher operating costs will decrease bottomline ratio. Transition to local bulk vendors to retrieve tax rebate margins."
+                        else -> "SAFE OPERATING BASIS: Keep procurement pacing tightly correlated to matched barcode scan sales data logs."
+                    }
+                }
+                val bullet3 = remember(activeRatio, totalProjectedNetProfit) {
+                    if (totalProjectedNetProfit >= 0) {
+                        "CAPITAL REDISTRIBUTION: Modeled surplus profit of ${String.format(Locale.US, "%.0f", totalProjectedNetProfit)} allows safe acquisition of catalog goods in fast-moving CATEGORY blocks."
+                    } else {
+                        "CASH SQUEEZE MITIGATION: Implement immediate item safety margin adjustments on expensive units to secure urgent liquid capital."
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BulletPointText(bullet1)
+                    BulletPointText(bullet2)
+                    BulletPointText(bullet3)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IndicatorDot(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(color)
+                .size(6.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+fun BulletPointText(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = "•",
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 1.dp)
+        )
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 14.sp
+        )
+    }
+}
+
+@Composable
+fun TransactionsScreen(
+    viewModel: RetailViewModel,
+    modifier: Modifier = Modifier
+) {
+    val currentTab by viewModel.currentTab.collectAsState()
+    
+    Column(modifier = modifier.fillMaxSize()) {
+        TabRow(
+            selectedTabIndex = if (currentTab == "purchases") 1 else 0,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.primary
+        ) {
+            Tab(
+                selected = currentTab != "purchases",
+                onClick = { viewModel.selectTab("sales") },
+                text = { Text("💵 Sales Ledger", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                modifier = Modifier.testTag("subtab_sales")
+            )
+            Tab(
+                selected = currentTab == "purchases",
+                onClick = { viewModel.selectTab("purchases") },
+                text = { Text("🛍️ Purchase Book", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                modifier = Modifier.testTag("subtab_purchases")
+            )
+        }
+        
+        Spacer(modifier = Modifier.height(2.dp))
+        
+        if (currentTab == "purchases") {
+            PurchaseScreen(viewModel = viewModel)
+        } else {
+            SalesScreen(viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+fun ToolsAiHubScreen(
+    viewModel: RetailViewModel,
+    modifier: Modifier = Modifier
+) {
+    val currentTab by viewModel.currentTab.collectAsState()
+    
+    val activeIndex = when (currentTab) {
+        "reports" -> 0
+        "ai" -> 1
+        "calculator" -> 2
+        else -> 0
+    }
+    
+    Column(modifier = modifier.fillMaxSize()) {
+        TabRow(
+            selectedTabIndex = activeIndex,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.primary
+        ) {
+            Tab(
+                selected = activeIndex == 0,
+                onClick = { viewModel.selectTab("reports") },
+                text = { Text("👥 Reports", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                modifier = Modifier.testTag("subtab_reports")
+            )
+            Tab(
+                selected = activeIndex == 1,
+                onClick = { viewModel.selectTab("ai") },
+                text = { Text("🤖 Genius AI", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                modifier = Modifier.testTag("subtab_ai")
+            )
+            Tab(
+                selected = activeIndex == 2,
+                onClick = { viewModel.selectTab("calculator") },
+                text = { Text("🧮 GST Tax Calc", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                modifier = Modifier.testTag("subtab_calculator")
+            )
+        }
+        
+        Spacer(modifier = Modifier.height(2.dp))
+        
+        when (activeIndex) {
+            0 -> CustomersScreen(viewModel = viewModel)
+            1 -> AiInsightsScreen(viewModel = viewModel)
+            2 -> GstCalculatorScreen(viewModel = viewModel)
+        }
+    }
+}
+

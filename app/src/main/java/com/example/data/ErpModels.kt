@@ -18,6 +18,33 @@ data class Vendor(
     val notes: String = ""
 )
 
+@Entity(tableName = "purchase_orders")
+data class PurchaseOrder(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val orderNo: String,
+    val orderDate: String,
+    val vendorName: String,
+    val companyName: String,
+    val phone: String,
+    val email: String,
+    val address: String,
+    val gstin: String,
+    val pan: String,
+    val state: String,
+    val totalAmount: Double,
+    val discountSum: Double,
+    val cgstSum: Double,
+    val sgstSum: Double,
+    val igstSum: Double,
+    val orderStatus: String, // "DRAFT", "PENDING", "FULFILLED", "CANCELLED"
+    val dueAmount: Double,
+    val transportCharges: Double,
+    val otherCharges: Double,
+    val notes: String,
+    val itemsJson: String, // Serialized list of PurchaseInvoiceItem
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "purchases")
 data class PurchaseInvoice(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,

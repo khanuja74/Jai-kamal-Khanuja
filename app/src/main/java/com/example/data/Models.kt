@@ -44,7 +44,16 @@ data class SaleTransaction(
     val totalAmount: Double,
     val timestamp: Long = System.currentTimeMillis(),
     val timeLabel: String, // e.g. "14:22 PM", "Yesterday"
-    val status: String // "PAID", "REFUNDED"
+    val status: String, // "PAID", "REFUNDED"
+    val invoiceNo: String? = null,
+    val batchId: String? = null,
+    val paymentStatus: String? = null, // "Paid", "Due", "Partial Payment"
+    val dateString: String? = null, // e.g. "2026-05-31" Custom sale date
+    val unitPrice: Double? = null,
+    val gstPercentage: Double? = null,
+    val paidAmount: Double? = null,
+    val dueAmount: Double? = null,
+    val dueDate: String? = null
 )
 
 @Entity(tableName = "categories")
@@ -63,4 +72,19 @@ data class Category(
     val brandMappingJson: String = "[]", // Associated brand lists
     val vendorMappingJson: String = "[]", // Serialized associated Vendor ID lists
     val warehouseMappingJson: String = "[]" // Serialized associated warehouses
+)
+
+@Entity(tableName = "customer_messages")
+data class CustomerMessage(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val customerName: String,
+    val customerPhone: String,
+    val customerEmail: String,
+    val messageType: String, // "IMMEDIATE" or "15_DAY_REMINDER"
+    val subject: String,
+    val content: String,
+    val status: String, // "SENT" or "SCHEDULED"
+    val scheduledTime: Long, // timestamp of delivery
+    val sentTime: Long? = null, // timestamp when actually recorded/dispatched
+    val associatedRefNo: String // reference to sale/invoice code
 )

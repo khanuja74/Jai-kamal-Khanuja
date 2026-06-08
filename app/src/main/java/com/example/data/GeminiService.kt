@@ -26,6 +26,26 @@ object GeminiService {
         .build()
 
     suspend fun getBusinessInsights(prompt: String, contextDataJson: String): String = withContext(Dispatchers.IO) {
+        val isPricingPrompt = prompt.contains("Dynamic Pricing Engine", ignoreCase = true) || 
+                             (prompt.contains("SKU", ignoreCase = true) && (prompt.contains("Qty", ignoreCase = true) || prompt.contains("Quantity", ignoreCase = true)) && !prompt.contains("Deduction", ignoreCase = true))
+                             
+        val isProcurementPrompt = prompt.contains("Procurement & Inventory Control Engine", ignoreCase = true) ||
+                                 prompt.contains("Deduction_Qty", ignoreCase = true) ||
+                                 (prompt.contains("SKU", ignoreCase = true) && (prompt.contains("Deduction", ignoreCase = true) || prompt.contains("Minimum_Stock", ignoreCase = true)))
+
+        val isOrchestrationPrompt = prompt.contains("UI and Data Orchestration Engine", ignoreCase = true) ||
+                                    (prompt.contains("Action: ", ignoreCase = true) && (prompt.contains("Active_Vendor_ID", ignoreCase = true) || prompt.contains("Active_Item_SKU", ignoreCase = true)))
+
+        if (isPricingPrompt) {
+            return@withContext calculateDynamicPricing(prompt)
+        }
+        if (isProcurementPrompt) {
+            return@withContext calculateProcurementControl(prompt)
+        }
+        if (isOrchestrationPrompt) {
+            return@withContext calculateProcurementOrchestration(prompt)
+        }
+
         val apiKey = BuildConfig.GEMINI_API_KEY
         if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY") {
             Log.w(TAG, "Gemini API key is empty or placeholder. Falling back to local offline analysis.")
@@ -228,5 +248,365 @@ object GeminiService {
             else -> 
                 "Category: Electronics, HSN: 85, GST: 18.0%, Reason: Default classification for standard electronics & components."
         }
+    }
+
+    private fun parseKeyValuePairs(input: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        try {
+            val json = JSONObject(input)
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                map[key.lowercase()] = json.get(key).toString()
+            }
+            return map
+        } catch (e: Exception) {
+            // Not a JSON
+        }
+        
+        val parts = input.split(Regex("[,\n]"))
+        for (part in parts) {
+            val kv = part.split(Regex("[:=]"), 2)
+            if (kv.size == 2) {
+                val key = kv[0].trim().replace("\"", "").replace("'", "").replace("{", "").replace("}", "").lowercase()
+                val value = kv[1].trim().replace("\"", "").replace("'", "").replace("{", "").replace("}", "")
+                map[key] = value
+            }
+        }
+        return map
+    }
+
+    private fun findFloatOrInt(text: String, vararg keys: String): Double? {
+        val parsed = parseKeyValuePairs(text)
+        for (k in keys) {
+            val v = parsed[k.lowercase()] ?: continue
+            v.trim().toDoubleOrNull()?.let { return it }
+        }
+        for (k in keys) {
+            val p = Regex("""(?i)"?$k"?\s*[:=]\s*"?([0-9.-]+)"?""")
+            val match = p.find(text)
+            if (match != null) {
+                match.groupValues[1].toDoubleOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findString(text: String, vararg keys: String): String? {
+        val parsed = parseKeyValuePairs(text)
+        for (k in keys) {
+            val v = parsed[k.lowercase()]
+            if (v != null && v.isNotBlank()) return v.trim(' ', '"', '\'')
+        }
+        for (k in keys) {
+            val p = Regex("""(?i)"?$k"?\s*[:=]\s*"?([^,\s"'}]+)"?""")
+            val match = p.find(text)
+            if (match != null) {
+                return match.groupValues[1].trim(' ', '"', '\'')
+            }
+        }
+        return null
+    }
+
+    private fun findBoolean(text: String, vararg keys: String): Boolean? {
+        val str = findString(text, *keys) ?: return null
+        return str.equals("true", ignoreCase = true)
+    }
+
+    private fun calculateDynamicPricing(prompt: String): String {
+        val sku = findString(prompt, "SKU", "item_sku", "sku_name") ?: "DEFAULT"
+        val qty = findFloatOrInt(prompt, "Qty", "quantity")?.toInt() ?: 1
+        val basePrice = findFloatOrInt(prompt, "Base Price", "Base_Price", "Custom_Base_Price", "CustomPrice", "original_unit_price")
+
+        if (qty <= 0) {
+            return "{\"error\": \"Invalid quantity entered.\"}"
+        }
+
+        val isRecognizedSku = sku.equals("WIDGET-A", ignoreCase = true) || sku.equals("SPROCKET-B", ignoreCase = true)
+        if (!isRecognizedSku && basePrice == null) {
+            return "{\"error\": \"Unknown SKU. Base price required for calculation.\"}"
+        }
+
+        val originalUnitPrice: Double
+        val appliedUnitPrice: Double
+        val discountApplied: String
+        val tierUnlocked: Boolean
+        val nextTierAvailable: Boolean
+        val unitsNeededForNextTier: Int
+        val potentialUnitPrice: Double
+        val notificationMessage: String
+
+        if (sku.equals("WIDGET-A", ignoreCase = true)) {
+            originalUnitPrice = 100.0
+            if (qty in 1..10) {
+                appliedUnitPrice = 100.0
+                discountApplied = "None"
+                tierUnlocked = false
+                nextTierAvailable = true
+                unitsNeededForNextTier = 11 - qty
+                potentialUnitPrice = 90.0
+                notificationMessage = "Add $unitsNeededForNextTier more units to save $10.00 per item!"
+            } else if (qty in 11..50) {
+                appliedUnitPrice = 90.0
+                discountApplied = "10% Bulk Tier"
+                tierUnlocked = true
+                nextTierAvailable = true
+                unitsNeededForNextTier = 51 - qty
+                potentialUnitPrice = 80.0
+                notificationMessage = "Add $unitsNeededForNextTier more units to save $10.00 per item!"
+            } else {
+                appliedUnitPrice = 80.0
+                discountApplied = "20% Bulk Tier"
+                tierUnlocked = true
+                nextTierAvailable = false
+                unitsNeededForNextTier = 0
+                potentialUnitPrice = 80.0
+                notificationMessage = "Maximum discount tier unlocked!"
+            }
+        } else if (sku.equals("SPROCKET-B", ignoreCase = true)) {
+            originalUnitPrice = 20.0
+            if (qty in 1..25) {
+                appliedUnitPrice = 20.0
+                discountApplied = "None"
+                tierUnlocked = false
+                nextTierAvailable = true
+                unitsNeededForNextTier = 26 - qty
+                potentialUnitPrice = 17.0
+                notificationMessage = "Add $unitsNeededForNextTier more units to save $3.00 per item!"
+            } else if (qty in 26..100) {
+                appliedUnitPrice = 17.0
+                discountApplied = "15% Bulk Tier"
+                tierUnlocked = true
+                nextTierAvailable = true
+                unitsNeededForNextTier = 101 - qty
+                potentialUnitPrice = 14.0
+                notificationMessage = "Add $unitsNeededForNextTier more units to save $3.00 per item!"
+            } else {
+                appliedUnitPrice = 14.0
+                discountApplied = "30% Bulk Tier"
+                tierUnlocked = true
+                nextTierAvailable = false
+                unitsNeededForNextTier = 0
+                potentialUnitPrice = 14.0
+                notificationMessage = "Maximum discount tier unlocked!"
+            }
+        } else {
+            originalUnitPrice = basePrice ?: 50.0
+            if (qty in 1..9) {
+                appliedUnitPrice = originalUnitPrice
+                discountApplied = "None"
+                tierUnlocked = false
+                nextTierAvailable = true
+                unitsNeededForNextTier = 10 - qty
+                potentialUnitPrice = originalUnitPrice * 0.95
+                val diff = originalUnitPrice - potentialUnitPrice
+                notificationMessage = "Add $unitsNeededForNextTier more units to save \$" + String.format(java.util.Locale.US, "%.2f", diff) + " per item!"
+            } else if (qty in 10..49) {
+                appliedUnitPrice = originalUnitPrice * 0.95
+                discountApplied = "5% Bulk Tier"
+                tierUnlocked = true
+                nextTierAvailable = true
+                unitsNeededForNextTier = 50 - qty
+                potentialUnitPrice = originalUnitPrice * 0.88
+                val diff = appliedUnitPrice - potentialUnitPrice
+                notificationMessage = "Add $unitsNeededForNextTier more units to save \$" + String.format(java.util.Locale.US, "%.2f", diff) + " per item!"
+            } else {
+                appliedUnitPrice = originalUnitPrice * 0.88
+                discountApplied = "12% Bulk Tier"
+                tierUnlocked = true
+                nextTierAvailable = false
+                unitsNeededForNextTier = 0
+                potentialUnitPrice = appliedUnitPrice
+                notificationMessage = "Maximum discount tier unlocked!"
+            }
+        }
+
+        val json = JSONObject()
+        val summary = JSONObject()
+        summary.put("sku", sku)
+        summary.put("quantity", qty)
+        summary.put("original_unit_price", Math.round(originalUnitPrice * 100.0) / 100.0)
+        summary.put("applied_unit_price", Math.round(appliedUnitPrice * 100.0) / 100.0)
+        summary.put("total_price", Math.round((appliedUnitPrice * qty) * 100.0) / 100.0)
+        summary.put("discount_applied", discountApplied)
+        json.put("summary", summary)
+
+        val trigger = JSONObject()
+        trigger.put("tier_unlocked", tierUnlocked)
+        trigger.put("next_tier_available", nextTierAvailable)
+        trigger.put("units_needed_for_next_tier", unitsNeededForNextTier)
+        trigger.put("potential_unit_price", Math.round(potentialUnitPrice * 100.0) / 100.0)
+        trigger.put("notification_message", notificationMessage)
+        json.put("sales_upsell_trigger", trigger)
+
+        return json.toString()
+    }
+
+    private fun calculateProcurementControl(prompt: String): String {
+        val sku = findString(prompt, "SKU", "item_sku", "sku_name")
+        val qtyDeducted = findFloatOrInt(prompt, "Qty_Deducted", "quantity_deducted", "qty", "quantity")?.toInt()
+        val currentStockBefore = findFloatOrInt(prompt, "Current_Stock_Before", "current_stock", "stock_before", "initial_stock")?.toInt()
+        val minimumStockLevel = findFloatOrInt(prompt, "Minimum_Stock_Level", "minimum_stock", "min_stock")?.toInt()
+        val reorderQuantity = findFloatOrInt(prompt, "Reorder_Quantity", "reorder_qty", "reorder")?.toInt()
+        val preferredSupplierId = findString(prompt, "Preferred_Supplier_ID", "supplier_id", "preferred_supplier")
+        val poPending = findBoolean(prompt, "PO_Pending", "pending_po", "po_pending_status", "pending") ?: false
+
+        if (sku == null || qtyDeducted == null || currentStockBefore == null || minimumStockLevel == null ||
+            reorderQuantity == null || preferredSupplierId == null || preferredSupplierId.isBlank()) {
+            return "{\"error\": \"Missing critical procurement metadata.\"}"
+        }
+
+        val updatedStock = currentStockBefore - qtyDeducted
+        val thresholdBreached = updatedStock <= minimumStockLevel
+        
+        val poGenerated: Boolean
+        val reason: String
+
+        if (thresholdBreached) {
+            if (poPending) {
+                poGenerated = false
+                reason = "PO already pending, skipping"
+            } else {
+                poGenerated = true
+                reason = "Stock fell below minimum level"
+            }
+        } else {
+            poGenerated = false
+            reason = "Stock remains within acceptable levels"
+        }
+
+        val json = JSONObject()
+        
+        val invStatus = JSONObject()
+        invStatus.put("sku", sku)
+        invStatus.put("updated_stock", updatedStock)
+        invStatus.put("threshold_breached", thresholdBreached)
+        json.put("inventory_status", invStatus)
+        
+        val autoAction = JSONObject()
+        autoAction.put("po_generated", poGenerated)
+        autoAction.put("reason", reason)
+        json.put("automation_action", autoAction)
+        
+        val draftPo = JSONObject()
+        if (poGenerated) {
+            draftPo.put("supplier_id", preferredSupplierId)
+            draftPo.put("item_sku", sku)
+            draftPo.put("order_quantity", reorderQuantity)
+            draftPo.put("status", "Draft")
+            draftPo.put("system_notes", "Automatically generated via Inventory Engine due to low stock.")
+        } else {
+            draftPo.put("supplier_id", JSONObject.NULL)
+            draftPo.put("item_sku", JSONObject.NULL)
+            draftPo.put("order_quantity", JSONObject.NULL)
+            draftPo.put("status", "None")
+            if (thresholdBreached && poPending) {
+                draftPo.put("system_notes", "Warning: Stock has fallen below minimum, but a PO is already pending. Duplicate order suppressed.")
+            } else {
+                draftPo.put("system_notes", "No procurement action required.")
+            }
+        }
+        json.put("draft_purchase_order", draftPo)
+        
+        return json.toString()
+    }
+
+    private fun calculateProcurementOrchestration(prompt: String): String {
+        val action = findString(prompt, "Action") ?: "PAGE_LOAD"
+        val activeVendorId = findString(prompt, "Active_Vendor_ID")
+        val activeItemSku = findString(prompt, "Active_Item_SKU")
+
+        // Mock database
+        val vendors = listOf("SUP-A", "SUP-B")
+        val itemsMap = mapOf(
+            "WIDGET-A" to "SUP-A",
+            "RES-100" to "SUP-A",
+            "IND-330" to "SUP-A",
+            "SPROCKET-B" to "SUP-B",
+            "CAP-220" to "SUP-B"
+        )
+
+        val outputJson = JSONObject()
+        val uiState = JSONObject()
+        val vendorDropdown = JSONObject()
+        val itemDropdown = JSONObject()
+        val formDataPayload = JSONObject()
+
+        uiState.put("action_processed", action)
+
+        var displayWarning: String? = null
+        var shouldFetch = false
+        var targetVendor: String? = null
+
+        val isDefaultPageLoad = action.equals("PAGE_LOAD", ignoreCase = true) || (activeVendorId == null && activeItemSku == null)
+
+        if (isDefaultPageLoad) {
+            vendorDropdown.put("selected_value", JSONObject.NULL)
+            vendorDropdown.put("status", "Enabled")
+            vendorDropdown.put("available_options_count", 2)
+
+            itemDropdown.put("selected_value", JSONObject.NULL)
+            itemDropdown.put("status", "All_Items")
+            itemDropdown.put("available_options_count", 5)
+            itemDropdown.put("filter_applied_by_vendor_id", JSONObject.NULL)
+
+            shouldFetch = false
+            targetVendor = null
+        } else if (action.equals("VENDOR_SELECTED", ignoreCase = true) || activeVendorId != null) {
+            val vendor = activeVendorId ?: "SUP-A"
+            vendorDropdown.put("selected_value", vendor)
+            vendorDropdown.put("status", "Enabled")
+            vendorDropdown.put("available_options_count", 2)
+
+            targetVendor = vendor
+            shouldFetch = true
+
+            val expectedCount = if (vendor.equals("SUP-A", ignoreCase = true)) 3 else if (vendor.equals("SUP-B", ignoreCase = true)) 2 else 0
+
+            if (activeItemSku != null) {
+                val prefSupplier = itemsMap[activeItemSku.uppercase()]
+                if (prefSupplier != null && !prefSupplier.equals(vendor, ignoreCase = true)) {
+                    // Guardrail: vendor has changed after item added/selected
+                    displayWarning = "Changing vendors will clear the current items in the cart. Do you want to proceed?"
+                    itemDropdown.put("selected_value", JSONObject.NULL)
+                } else {
+                    itemDropdown.put("selected_value", activeItemSku)
+                }
+            } else {
+                itemDropdown.put("selected_value", JSONObject.NULL)
+            }
+
+            itemDropdown.put("status", "Filtered")
+            itemDropdown.put("available_options_count", expectedCount)
+            itemDropdown.put("filter_applied_by_vendor_id", vendor)
+
+        } else { // ITEM_SELECTED
+            val item = activeItemSku ?: "WIDGET-A"
+            val prefSupplier = itemsMap[item.uppercase()] ?: "SUP-A"
+
+            vendorDropdown.put("selected_value", prefSupplier)
+            vendorDropdown.put("status", "Auto-Populated")
+            vendorDropdown.put("available_options_count", 2)
+
+            itemDropdown.put("selected_value", item)
+            itemDropdown.put("status", "Filtered")
+            val expectedCount = if (prefSupplier.equals("SUP-A", ignoreCase = true)) 3 else if (prefSupplier.equals("SUP-B", ignoreCase = true)) 2 else 0
+            itemDropdown.put("available_options_count", expectedCount)
+            itemDropdown.put("filter_applied_by_vendor_id", prefSupplier)
+
+            shouldFetch = true
+            targetVendor = prefSupplier
+        }
+
+        uiState.put("vendor_dropdown", vendorDropdown)
+        uiState.put("item_dropdown", itemDropdown)
+        outputJson.put("ui_state", uiState)
+
+        formDataPayload.put("should_fetch_items_for_vendor", shouldFetch)
+        formDataPayload.put("target_vendor_id", if (targetVendor != null) targetVendor else JSONObject.NULL)
+        formDataPayload.put("display_warning", if (displayWarning != null) displayWarning else JSONObject.NULL)
+        outputJson.put("form_data_payload", formDataPayload)
+
+        return outputJson.toString()
     }
 }

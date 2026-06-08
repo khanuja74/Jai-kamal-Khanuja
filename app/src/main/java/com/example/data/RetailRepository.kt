@@ -4,18 +4,39 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import java.util.Calendar
 
+interface SyncCallback {
+    fun onProductUpdated(product: Product)
+    fun onProductDeleted(product: Product)
+    fun onSaleUpdated(sale: SaleTransaction)
+    fun onSaleDeleted(sale: SaleTransaction)
+}
+
 class RetailRepository(private val retailDao: RetailDao) {
+
+    var syncCallback: SyncCallback? = null
 
     val allProducts: Flow<List<Product>> = retailDao.getAllProducts()
     val allCustomers: Flow<List<Customer>> = retailDao.getAllCustomers()
     val allSales: Flow<List<SaleTransaction>> = retailDao.getAllSales()
     val allVendors: Flow<List<Vendor>> = retailDao.getAllVendors()
     val allPurchases: Flow<List<PurchaseInvoice>> = retailDao.getAllPurchases()
+    val allPurchaseOrders: Flow<List<PurchaseOrder>> = retailDao.getAllPurchaseOrders()
     val allSaleInvoices: Flow<List<SaleInvoice>> = retailDao.getAllSaleInvoices()
     val allInventoryLogs: Flow<List<InventoryMovementLog>> = retailDao.getAllInventoryLogs()
     val allExpenses: Flow<List<Expense>> = retailDao.getAllExpenses()
     val allPaymentsReceived: Flow<List<PaymentReceived>> = retailDao.getAllPaymentsReceived()
     val allCategories: Flow<List<Category>> = retailDao.getAllCategories()
+    val allCustomerMessages: Flow<List<CustomerMessage>> = retailDao.getAllCustomerMessages()
+
+    suspend fun getProductsDirect(): List<Product> = retailDao.getProductsDirect()
+    suspend fun getCustomersDirect(): List<Customer> = retailDao.getCustomersDirect()
+    suspend fun getSalesDirect(): List<SaleTransaction> = retailDao.getSalesDirect()
+    suspend fun getVendorsDirect(): List<Vendor> = retailDao.getVendorsDirect()
+    suspend fun getPurchasesDirect(): List<PurchaseInvoice> = retailDao.getPurchasesDirect()
+    suspend fun getPurchaseOrdersDirect(): List<PurchaseOrder> = retailDao.getPurchaseOrdersDirect()
+    suspend fun getSaleInvoicesDirect(): List<SaleInvoice> = retailDao.getSaleInvoicesDirect()
+    suspend fun getInventoryLogsDirect(): List<InventoryMovementLog> = retailDao.getInventoryLogsDirect()
+    suspend fun getCategoriesDirect(): List<Category> = retailDao.getCategoriesDirect()
 
     suspend fun insertCategory(category: Category): Long {
         return retailDao.insertCategory(category)
@@ -43,14 +64,17 @@ class RetailRepository(private val retailDao: RetailDao) {
 
     suspend fun insertProduct(product: Product) {
         retailDao.insertProduct(product)
+        syncCallback?.onProductUpdated(product)
     }
 
     suspend fun updateProduct(product: Product) {
         retailDao.updateProduct(product)
+        syncCallback?.onProductUpdated(product)
     }
 
     suspend fun deleteProduct(product: Product) {
         retailDao.deleteProduct(product)
+        syncCallback?.onProductDeleted(product)
     }
 
     suspend fun insertCustomer(customer: Customer) {
@@ -67,14 +91,17 @@ class RetailRepository(private val retailDao: RetailDao) {
 
     suspend fun insertSale(sale: SaleTransaction) {
         retailDao.insertSale(sale)
+        syncCallback?.onSaleUpdated(sale)
     }
 
     suspend fun updateSale(sale: SaleTransaction) {
         retailDao.updateSale(sale)
+        syncCallback?.onSaleUpdated(sale)
     }
 
     suspend fun deleteSale(sale: SaleTransaction) {
         retailDao.deleteSale(sale)
+        syncCallback?.onSaleDeleted(sale)
     }
 
     // --- Vendors CRUD ---
@@ -103,9 +130,30 @@ class RetailRepository(private val retailDao: RetailDao) {
         retailDao.deletePurchase(purchase)
     }
 
+    // --- Purchase Orders CRUD ---
+    suspend fun insertPurchaseOrder(purchaseOrder: PurchaseOrder) {
+        retailDao.insertPurchaseOrder(purchaseOrder)
+    }
+
+    suspend fun updatePurchaseOrder(purchaseOrder: PurchaseOrder) {
+        retailDao.updatePurchaseOrder(purchaseOrder)
+    }
+
+    suspend fun deletePurchaseOrder(purchaseOrder: PurchaseOrder) {
+        retailDao.deletePurchaseOrder(purchaseOrder)
+    }
+
     // --- Sale Invoices CRUD ---
     suspend fun insertSaleInvoice(invoice: SaleInvoice) {
         retailDao.insertSaleInvoice(invoice)
+    }
+
+    suspend fun executeCheckoutTransaction(
+        invoice: SaleInvoice,
+        items: List<SaleInvoiceItem>,
+        salesToInsert: List<SaleTransaction>
+    ) {
+        retailDao.executeCheckoutTransaction(invoice, items, salesToInsert)
     }
 
     suspend fun updateSaleInvoice(invoice: SaleInvoice) {
@@ -145,16 +193,18 @@ class RetailRepository(private val retailDao: RetailDao) {
         retailDao.clearAllSales()
         retailDao.clearAllVendors()
         retailDao.clearAllPurchases()
+        retailDao.clearAllPurchaseOrders()
         retailDao.clearAllSaleInvoices()
         retailDao.clearAllInventoryLogs()
         retailDao.clearAllExpenses()
         retailDao.clearAllPaymentsReceived()
         retailDao.clearAllCategories()
+        retailDao.clearAllCustomerMessages()
     }
 
-    suspend fun prepopulateIfEmpty() {
+    suspend fun prepopulateIfEmpty() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         // Prepopulate massive global category templates first to ensure products can reference them!
-        val currentCategories = retailDao.getAllCategories().firstOrNull() ?: emptyList()
+        val currentCategories = retailDao.getCategoriesDirect()
         val catIdMap = mutableMapOf<String, Int>()
         
         if (currentCategories.isEmpty()) {
@@ -176,8 +226,8 @@ class RetailRepository(private val retailDao: RetailDao) {
                 Pair("Import/Export Goods", "002"), Pair("Safety Equipment", "9020"), Pair("Fire Safety Products", "8424"),
                 Pair("Water Purification Products", "8421"), Pair("POS & Barcode Products", "8470")
             )
-            templates.forEachIndexed { index, (name, hsn) ->
-                val category = Category(
+            val categoriesToInsert = templates.mapIndexed { index, (name, hsn) ->
+                Category(
                     name = name,
                     parentId = null,
                     hsnSacCode = hsn,
@@ -192,8 +242,10 @@ class RetailRepository(private val retailDao: RetailDao) {
                     vendorMappingJson = "[]",
                     warehouseMappingJson = "[\"Main Warehouse\"]"
                 )
-                val newId = retailDao.insertCategory(category)
-                catIdMap[name.uppercase()] = newId.toInt()
+            }
+            val insertedIds = retailDao.insertCategories(categoriesToInsert)
+            templates.forEachIndexed { index, (name, _) ->
+                catIdMap[name.uppercase()] = insertedIds[index].toInt()
             }
         } else {
             currentCategories.forEach {
@@ -201,9 +253,9 @@ class RetailRepository(private val retailDao: RetailDao) {
             }
         }
 
-        val currentProducts = allProducts.firstOrNull() ?: emptyList()
-        val currentCustomers = allCustomers.firstOrNull() ?: emptyList()
-        val currentSales = allSales.firstOrNull() ?: emptyList()
+        val currentProducts = retailDao.getProductsDirect()
+        val currentCustomers = retailDao.getCustomersDirect()
+        val currentSales = retailDao.getSalesDirect()
 
         if (currentProducts.isEmpty()) {
             val initialProducts = listOf(
@@ -283,9 +335,7 @@ class RetailRepository(private val retailDao: RetailDao) {
                     categoryId = catIdMap["INDUSTRIAL TOOLS"]
                 )
             )
-            for (p in initialProducts) {
-                retailDao.insertProduct(p)
-            }
+            retailDao.insertProducts(initialProducts)
         }
 
         if (currentCustomers.isEmpty()) {
@@ -312,9 +362,7 @@ class RetailRepository(private val retailDao: RetailDao) {
                     notes = "Requested catalog for the new autumn electronics lineup."
                 )
             )
-            for (c in initialCustomers) {
-                retailDao.insertCustomer(c)
-            }
+            retailDao.insertCustomers(initialCustomers)
         }
 
         if (currentSales.isEmpty()) {
@@ -327,7 +375,7 @@ class RetailRepository(private val retailDao: RetailDao) {
                     quantity = 1,
                     totalAmount = 120000.00,
                     timestamp = baseTime - 1000 * 60 * 15, // 15 mins ago
-                    timeLabel = "14:22 PM",
+                    timeLabel = "02:22 PM",
                     status = "PAID"
                 ),
                 SaleTransaction(
@@ -336,7 +384,7 @@ class RetailRepository(private val retailDao: RetailDao) {
                     quantity = 1,
                     totalAmount = 4500.00,
                     timestamp = baseTime - 1000 * 60 * 60, // 1 hour ago
-                    timeLabel = "13:45 PM",
+                    timeLabel = "01:45 PM",
                     status = "PAID"
                 ),
                 SaleTransaction(
@@ -367,13 +415,11 @@ class RetailRepository(private val retailDao: RetailDao) {
                     status = "REFUNDED"
                 )
             )
-            for (s in initialSales) {
-                retailDao.insertSale(s)
-            }
+            retailDao.insertSales(initialSales)
         }
 
         // Prepopulate Vendors
-        val currentVendors = retailDao.getAllVendors().firstOrNull() ?: emptyList()
+        val currentVendors = retailDao.getVendorsDirect()
         if (currentVendors.isEmpty()) {
             val initialVendors = listOf(
                 Vendor(
@@ -413,9 +459,25 @@ class RetailRepository(private val retailDao: RetailDao) {
                     notes = "Regular supplier for advanced computing peripherals and tools."
                 )
             )
-            for (v in initialVendors) {
-                retailDao.insertVendor(v)
-            }
+            retailDao.insertVendors(initialVendors)
         }
+    }
+
+    suspend fun getCustomerMessagesDirect(): List<CustomerMessage> = retailDao.getCustomerMessagesDirect()
+
+    suspend fun insertCustomerMessage(message: CustomerMessage) {
+        retailDao.insertCustomerMessage(message)
+    }
+
+    suspend fun updateCustomerMessage(message: CustomerMessage) {
+        retailDao.updateCustomerMessage(message)
+    }
+
+    suspend fun deleteCustomerMessage(message: CustomerMessage) {
+        retailDao.deleteCustomerMessage(message)
+    }
+
+    suspend fun clearAllCustomerMessages() {
+        retailDao.clearAllCustomerMessages()
     }
 }
